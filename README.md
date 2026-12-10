@@ -40,6 +40,40 @@ data:
     - media_player.kitchen
 ```
 
+## Surround and stereo pairs
+
+Multiroom (`join`) only carries network audio. Surround and stereo pairs use a
+second, undocumented UPnP service, `urn:schemas-sony-com:service:MultiChannel:1`,
+the one the Sony app uses. These controls are entities on each speaker's own
+device page. They appear once the speaker's capabilities have been read.
+
+On a soundbar (e.g. HT-NT5):
+
+| Entity | What it does |
+|---|---|
+| Select **Surround rear left** / **Surround rear right** | Pick the rear speakers |
+| Switch **Surround** | Start/stop surround with the chosen rears (one rear = single-rear surround) |
+| Buttons **Test rear left** / **Test rear right** | Play the soundbar's test sound on a rear |
+| Button **Swap rear left/right** | Swap the rears (`X_ChangeLR`) |
+
+On a speaker that can pair (e.g. SRS-ZR5):
+
+| Entity | What it does |
+|---|---|
+| Select **Stereo partner (left)** | Pick the speaker that plays left |
+| Switch **Stereo pair** | Pair: this speaker is right and leads; the partner is left |
+| Button **Swap stereo left/right** | Swap sides |
+| Button **Identify** | The speaker announces its side ("left"/"right"), or beeps if it has none |
+
+Every speaker with the service also gets a **Speaker role** sensor: none,
+surround leader, surround rear left/right, or stereo left/right. Changing a
+rear or partner while the setup is active restarts it with the new choice.
+The choices are saved in the config entry's options.
+
+Not yet confirmed on hardware: whether `X_Start` alone is enough, or the Sony app
+first sends `X_Invite` (Wi-Fi details) to the speakers; and whether a stereo
+master wants its own UDN as `RightPlayer` (an empty one is tried if not).
+
 Debug logging:
 
 ```yaml

@@ -9,8 +9,6 @@ The manager below only knows entity ids, UPnP locations and UDNs; it never holds
 entity instances. Entities are told about changes through a dispatcher signal.
 """
 
-from __future__ import annotations
-
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -33,12 +31,26 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_ENDPOINT,
+    CONF_STEREO_PARTNER,
+    CONF_SURROUND_LEFT,
+    CONF_SURROUND_RIGHT,
     CONF_UDN,
     CONF_UPNP_LOCATION,
     DOMAIN,
     GROUP_ST,
     SCALARWEB_ST,
     SIGNAL_GROUP_UPDATED,
+    SIGNAL_MULTICHANNEL_READY,
+)
+from .multichannel import (
+    GROUP_TYPE_NONE,
+    GROUP_TYPE_STEREO,
+    GROUP_TYPE_SURROUND_DOUBLE,
+    GROUP_TYPE_SURROUND_SINGLE,
+    LEFT_ROLES,
+    RIGHT_ROLES,
+    MultiChannelControl,
+    SpeakerRole,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -89,7 +101,48 @@ class GroupMember:
     is_master: bool = False
     master_udn: str | None = None
     slave_udns: list[str] = field(default_factory=list)
+    # Surround / stereo (MultiChannel service)
+    mc: MultiChannelControl | None = None
+    mc_unsupported: bool = False
+    mc_capability: set[str] = field(default_factory=set)
+    mc_state: dict = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def can_lead_surround(self) -> bool:
+        """Return whether this is a soundbar that can use surround rears."""
+        return any(
+            c.startswith("SURROUND_") and c.endswith("_FRONT")
+            for c in self.mc_capability
+        )
+
+    @property
+    def can_be_rear(self) -> bool:
+        """Return whether this speaker can be a surround rear."""
+        return any(
+            c.startswith("SURROUND_") and c.endswith("_REAR")
+            for c in self.mc_capability
+        )
+
+    @property
+    def can_stereo(self) -> bool:
+        """Return whether this speaker can be half of a stereo pair."""
+        return GROUP_TYPE_STEREO in self.mc_capability
+
+    @property
+    def mc_type(self) -> str:
+        """Return the active GroupType this speaker reports."""
+        return (self.mc_state.get("GroupType") or GROUP_TYPE_NONE).upper()
+
+    @property
+    def mc_left(self) -> str | None:
+        """Return the normalized UDN of the left player this speaker reports."""
+        return normalize_udn(self.mc_state.get("LeftPlayer"))
+
+    @property
+    def mc_right(self) -> str | None:
+        """Return the normalized UDN of the right player this speaker reports."""
+        return normalize_udn(self.mc_state.get("RightPlayer"))
 
     @property
     def key(self) -> str | None:
@@ -122,7 +175,9 @@ class SongpalGroupManager:
     # ------------------------------------------------------------------
     # Registration
 
-    async def async_register(self, entity_id: str, name: str, entry: ConfigEntry) -> None:
+    async def async_register(
+        self, entity_id: str, name: str, entry: ConfigEntry
+    ) -> None:
         """Start tracking the grouping state of an entity."""
         member = GroupMember(
             entity_id=entity_id,
@@ -150,6 +205,14 @@ class SongpalGroupManager:
     # ------------------------------------------------------------------
     # Queries used by the entities
 
+    def get_member(self, entity_id: str) -> GroupMember | None:
+        """Return the member for a media player entity id."""
+        return self._members.get(entity_id)
+
+    def multichannel_members(self) -> list[GroupMember]:
+        """Return the members whose MultiChannel service is connected."""
+        return [m for m in self._members.values() if m.mc is not None]
+
     def supports_grouping(self, entity_id: str) -> bool:
         """Return whether the entity can be grouped."""
         member = self._members.get(entity_id)
@@ -174,10 +237,11 @@ class SongpalGroupManager:
         return group
 
     def _master_group(self, master: GroupMember) -> list[str]:
-        members = [master.entity_id]
-        for udn in master.slave_udns:
-            if (slave := self._by_udn(udn)) is not None and slave is not master:
-                members.append(slave.entity_id)
+        slaves = (self._by_udn(udn) for udn in master.slave_udns)
+        members = [
+            master.entity_id,
+            *(s.entity_id for s in slaves if s is not None and s is not master),
+        ]
         # Slaves that report this master even if its SlaveList did not parse.
         for other in self._members.values():
             if (
@@ -272,6 +336,203 @@ class SongpalGroupManager:
         await asyncio.sleep(SETTLE_DELAY)
         await self._async_refresh_and_notify(affected)
 
+    # ------------------------------------------------------------------
+    # Surround / stereo (MultiChannel)
+
+    def role(self, member: GroupMember) -> SpeakerRole:
+        """Return the surround/stereo role of a speaker."""
+        if member.mc_type != GROUP_TYPE_NONE:
+            return self._role_in(member, member)
+        # Rears may not report the setup themselves; ask the others.
+        for other in self._members.values():
+            if other is member or other.mc_type == GROUP_TYPE_NONE:
+                continue
+            if member.key in (other.mc_left, other.mc_right):
+                return self._role_in(other, member)
+        return SpeakerRole.NONE
+
+    @staticmethod
+    def _role_in(owner: GroupMember, member: GroupMember) -> SpeakerRole:
+        surround = owner.mc_type.startswith("SURROUND")
+        if member.key is not None and member.key == owner.mc_left:
+            return (
+                SpeakerRole.SURROUND_REAR_LEFT if surround else SpeakerRole.STEREO_LEFT
+            )
+        if member.key is not None and member.key == owner.mc_right:
+            return (
+                SpeakerRole.SURROUND_REAR_RIGHT
+                if surround
+                else SpeakerRole.STEREO_RIGHT
+            )
+        if surround:
+            return SpeakerRole.SURROUND_LEADER
+        # A stereo master that only lists its partner (as LeftPlayer).
+        return SpeakerRole.STEREO_RIGHT
+
+    def owner(self, member: GroupMember) -> GroupMember | None:
+        """Return the speaker that controls the setup this speaker is part of.
+
+        That is a speaker reporting an active setup that includes this one.
+        For surround, prefer the soundbar (not listed as a rear); in a stereo
+        pair the master may sit in either slot after a left/right swap.
+        """
+        matches = [
+            cand
+            for cand in (
+                member,
+                *(m for m in self._members.values() if m is not member),
+            )
+            if cand.mc_type != GROUP_TYPE_NONE
+            and (cand is member or member.key in (cand.mc_left, cand.mc_right))
+        ]
+        for cand in matches:
+            if cand.key not in (cand.mc_left, cand.mc_right):
+                return cand
+        return matches[0] if matches else None
+
+    def rear_candidates(self, leader: GroupMember) -> list[GroupMember]:
+        """Return the speakers that can be surround rears for a soundbar."""
+        return [m for m in self._members.values() if m is not leader and m.can_be_rear]
+
+    def stereo_candidates(self, member: GroupMember) -> list[GroupMember]:
+        """Return the speakers that can be stereo partners of a speaker."""
+        return [m for m in self._members.values() if m is not member and m.can_stereo]
+
+    def selected(self, member: GroupMember, option: str) -> GroupMember | None:
+        """Return the speaker chosen for a surround/stereo slot."""
+        return self._by_udn(member.entry.options.get(option))
+
+    def current_rear(self, leader: GroupMember, option: str) -> GroupMember | None:
+        """Return the active rear for a slot, or the chosen one when inactive."""
+        if self.role(leader) is SpeakerRole.SURROUND_LEADER:
+            udn = leader.mc_left if option == CONF_SURROUND_LEFT else leader.mc_right
+            return self._by_udn(udn)
+        return self.selected(leader, option)
+
+    async def async_select(
+        self, member: GroupMember, option: str, choice: GroupMember | None
+    ) -> None:
+        """Remember a surround rear / stereo partner; apply it if active."""
+        self.hass.config_entries.async_update_entry(
+            member.entry,
+            options={**member.entry.options, option: choice.udn if choice else None},
+        )
+        if option == CONF_STEREO_PARTNER:
+            if self.role(member) is SpeakerRole.STEREO_RIGHT:
+                await self.async_set_stereo(member, False)
+                if choice is not None:
+                    await self.async_set_stereo(member, True)
+            else:
+                async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+            return
+        if self.role(member) is SpeakerRole.SURROUND_LEADER:
+            await self.async_set_surround(member, False)
+            await self.async_set_surround(member, True)
+        else:
+            async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+
+    async def async_set_surround(self, leader: GroupMember, on: bool) -> None:
+        """Turn surround on (with the chosen rears) or off on a soundbar."""
+        mc = self._mc(leader)
+        if not on:
+            if self.role(leader) is SpeakerRole.SURROUND_LEADER:
+                async with leader.lock:
+                    await self._call(mc.abort())
+                await self._async_settle()
+            return
+        left = self.selected(leader, CONF_SURROUND_LEFT)
+        right = self.selected(leader, CONF_SURROUND_RIGHT)
+        if left is None and right is None:
+            raise ServiceValidationError(
+                f"Choose the surround rear speakers of {leader.name} first"
+            )
+        if left is right:
+            raise ServiceValidationError("Rear left and rear right must differ")
+        group_type = (
+            GROUP_TYPE_SURROUND_DOUBLE if left and right else GROUP_TYPE_SURROUND_SINGLE
+        )
+        async with leader.lock:
+            await self._call(
+                mc.start(
+                    group_type,
+                    f"{leader.name} Surround",
+                    left.udn if left else "",
+                    right.udn if right else "",
+                )
+            )
+        await self._async_settle()
+
+    async def async_set_stereo(self, member: GroupMember, on: bool) -> None:
+        """Pair this speaker (right) with its chosen partner (left), or unpair."""
+        if not on:
+            if (owner := self.owner(member)) is not None:
+                async with owner.lock:
+                    await self._call(self._mc(owner).abort())
+                await self._async_settle()
+            return
+        mc = self._mc(member)
+        partner = self.selected(member, CONF_STEREO_PARTNER)
+        if partner is None:
+            raise ServiceValidationError(
+                f"Choose the stereo partner of {member.name} first"
+            )
+        name = f"{member.name} Stereo"
+        async with member.lock:
+            try:
+                await self._call(
+                    mc.start(GROUP_TYPE_STEREO, name, partner.udn, member.udn)
+                )
+            except HomeAssistantError:
+                # The app's saved pair lists only the left player; the master
+                # may expect an empty RightPlayer.
+                _LOGGER.debug("Stereo start with RightPlayer failed, retrying empty")
+                await self._call(mc.start(GROUP_TYPE_STEREO, name, partner.udn, ""))
+        await self._async_settle()
+
+    async def async_swap(self, member: GroupMember) -> None:
+        """Swap left and right of the setup this speaker is part of."""
+        owner = self.owner(member)
+        if owner is None:
+            raise ServiceValidationError(
+                f"{member.name} is not in a surround or stereo setup"
+            )
+        left = owner.mc_state.get("LeftPlayer") or ""
+        right = owner.mc_state.get("RightPlayer") or ""
+        if owner.mc_type == GROUP_TYPE_STEREO and not right:
+            right = owner.udn or ""
+        async with owner.lock:
+            await self._call(self._mc(owner).change_lr(right, left))
+        await self._async_settle()
+
+    async def async_play_rear_sound(self, leader: GroupMember, speaker: str) -> None:
+        """Play the soundbar's test sound on a rear (LEFT, RIGHT or BOTH)."""
+        if self.role(leader) is not SpeakerRole.SURROUND_LEADER:
+            raise ServiceValidationError(f"Turn on surround on {leader.name} first")
+        await self._call(self._mc(leader).play_rear_sound(speaker))
+
+    async def async_identify(self, member: GroupMember) -> None:
+        """Have the speaker announce its side ("left"/"right"), or beep."""
+        mc = self._mc(member)
+        if not mc.has_action("X_PlayReactionSound"):
+            raise ServiceValidationError(f"{member.name} cannot play an identify sound")
+        role = self.role(member)
+        sound = (
+            "LEFT" if role in LEFT_ROLES else "RIGHT" if role in RIGHT_ROLES else "TONE"
+        )
+        await self._call(mc.play_reaction_sound(sound))
+
+    @staticmethod
+    def _mc(member: GroupMember) -> MultiChannelControl:
+        if member.mc is None:
+            raise ServiceValidationError(
+                f"Surround/stereo is not available for {member.name}"
+            )
+        return member.mc
+
+    async def _async_settle(self) -> None:
+        await asyncio.sleep(SETTLE_DELAY)
+        await self._async_refresh_all()
+
     def _slaves_of(self, master: GroupMember) -> list[GroupMember]:
         return [
             self._members[e]
@@ -319,12 +580,15 @@ class SongpalGroupManager:
         async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
 
     async def _async_refresh(self, member: GroupMember) -> None:
-        """Read the group state of one speaker."""
-        if member.unsupported:
-            return
-        if member.control is None and not await self._async_setup_control(member):
-            return
+        """Read the group and surround/stereo state of one speaker."""
+        await self._async_setup_control(member)
+        if member.mc is not None:
+            member.mc_state = await self._call(member.mc.state())
+        if member.control is not None:
+            await self._async_refresh_group(member)
 
+    async def _async_refresh_group(self, member: GroupMember) -> None:
+        """Read the multiroom group state of one speaker."""
         state = await self._call(self._control(member).state())
         _LOGGER.debug("Group state of %s: %s", member.entity_id, state)
 
@@ -349,8 +613,21 @@ class SongpalGroupManager:
             member.master_udn = master_udn
             member.slave_udns = []
 
-    async def _async_setup_control(self, member: GroupMember) -> bool:
-        """Find the UPnP location/UDN of a speaker and connect to its group service."""
+    async def _async_setup_control(self, member: GroupMember) -> None:
+        """Connect to the UPnP group and MultiChannel services, once each."""
+        group_needed = member.control is None and not member.unsupported
+        mc_needed = member.mc is None and not member.mc_unsupported
+        if not group_needed and not mc_needed:
+            return
+        if not await self._async_resolve_location(member):
+            return
+        if group_needed:
+            await self._async_setup_group_control(member)
+        if mc_needed and member.location is not None:
+            await self._async_setup_multichannel(member)
+
+    async def _async_resolve_location(self, member: GroupMember) -> bool:
+        """Make sure the UPnP location and UDN of a speaker are known."""
         if member.location is None or member.udn is None:
             await self._async_resolve_upnp(member)
         if member.location is None:
@@ -362,7 +639,11 @@ class SongpalGroupManager:
             if member.udn is None:
                 return False
             self._async_store(member)
+        return True
 
+    async def _async_setup_group_control(self, member: GroupMember) -> None:
+        """Connect to the UPnP multiroom group service."""
+        assert member.location is not None
         control = GroupControl(member.location)
         try:
             async with asyncio.timeout(UPNP_TIMEOUT):
@@ -377,14 +658,14 @@ class SongpalGroupManager:
             # The stored location may be stale (new IP/port): look it up again
             # in the SSDP cache next time.
             member.location = None
-            return False
+            return
         if not found:
             _LOGGER.info(
                 "%s has no UPnP group service; grouping disabled for it",
                 member.entity_id,
             )
             member.unsupported = True
-            return False
+            return
 
         member.control = control
         _LOGGER.debug(
@@ -393,7 +674,34 @@ class SongpalGroupManager:
             member.location,
             member.udn,
         )
-        return True
+
+    async def _async_setup_multichannel(self, member: GroupMember) -> None:
+        """Connect to the UPnP MultiChannel (surround/stereo) service."""
+        assert member.location is not None
+        mc = MultiChannelControl(member.location)
+        try:
+            async with asyncio.timeout(UPNP_TIMEOUT):
+                if not await mc.connect():
+                    _LOGGER.info(
+                        "%s has no MultiChannel service; no surround/stereo",
+                        member.entity_id,
+                    )
+                    member.mc_unsupported = True
+                    return
+                capability = await mc.capability()
+        except (UpnpError, TimeoutError, OSError) as err:
+            _LOGGER.debug(
+                "Unable to set up MultiChannel for %s: %r", member.entity_id, err
+            )
+            return
+        member.mc = mc
+        member.mc_capability = capability
+        _LOGGER.debug(
+            "Surround/stereo enabled for %s, capability %s",
+            member.entity_id,
+            capability,
+        )
+        async_dispatcher_send(self.hass, SIGNAL_MULTICHANNEL_READY, member.entity_id)
 
     async def _async_resolve_upnp(self, member: GroupMember) -> None:
         """Look the speaker up in the SSDP discovery cache by host."""

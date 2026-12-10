@@ -42,6 +42,61 @@ class FakeNetwork:
         self.state = {_bare(u): self._idle() for u in UDN.values()}
         self.leave_fails = False
         self.calls: list[tuple] = []
+        # MultiChannel: A is a soundbar, B and C can be rears or a stereo pair.
+        self.mc = {_bare(u): self._mc_idle() for u in UDN.values()}
+        self.stereo_needs_empty_right = False
+
+    @staticmethod
+    def _mc_idle():
+        return {"State": "IDLE", "GroupType": "NONE", "LeftPlayer": "", "RightPlayer": ""}
+
+    def multichannel(self, url: str):
+        net = self
+        eid = next(e for e, h in HOSTS.items() if f"//{h}:" in url)
+        me = _bare(UDN[eid])
+
+        class MultiChannel:
+            async def connect(self):
+                return True
+
+            def has_action(self, action):
+                return action != "X_PlayReactionSound" or eid != A
+
+            async def capability(self):
+                if eid == A:
+                    return {"SURROUND_DOUBLE_FRONT"}
+                return {"SURROUND_DOUBLE_REAR", "STEREO"}
+
+            async def state(self):
+                return dict(net.mc[me])
+
+            async def start(self, group_type, name, left, right):
+                net.calls.append(("mc_start", eid, group_type, name, left, right))
+                if group_type == "STEREO" and right and net.stereo_needs_empty_right:
+                    raise OSError("bad RightPlayer")
+                # Only the leader/master reports the setup.
+                net.mc[me] = {
+                    "State": "ACTIVE",
+                    "GroupType": group_type,
+                    "LeftPlayer": left,
+                    "RightPlayer": right,
+                }
+
+            async def abort(self):
+                net.calls.append(("mc_abort", eid))
+                net.mc[me] = net._mc_idle()
+
+            async def change_lr(self, left, right):
+                net.calls.append(("mc_change_lr", eid, left, right))
+                net.mc[me]["LeftPlayer"], net.mc[me]["RightPlayer"] = left, right
+
+            async def play_rear_sound(self, speaker):
+                net.calls.append(("rear_sound", eid, speaker))
+
+            async def play_reaction_sound(self, sound):
+                net.calls.append(("reaction_sound", eid, sound))
+
+        return MultiChannel()
 
     @staticmethod
     def _idle():
@@ -135,6 +190,10 @@ async def network(hass: HomeAssistant):
         patch(
             "homeassistant.components.songpal.group.GroupControl",
             side_effect=net.control,
+        ),
+        patch(
+            "homeassistant.components.songpal.group.MultiChannelControl",
+            side_effect=net.multichannel,
         ),
         patch(
             "homeassistant.components.ssdp.async_get_discovery_info_by_st",
@@ -243,3 +302,146 @@ async def test_external_group_change(
     await hass.async_block_till_done(wait_background_tasks=True)
     assert _members(hass, C) == [B, C]
     assert _members(hass, A) == [A]
+
+
+# ----------------------------------------------------------------------
+# Surround / stereo
+
+
+def _state(hass, entity_id):
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    return state.state
+
+
+async def _svc(hass, domain, service, entity_id, **data):
+    await hass.services.async_call(
+        domain, service, {"entity_id": entity_id, **data}, blocking=True
+    )
+
+
+ROLE_B = "sensor.speaker_b_speaker_role"
+ROLE_C = "sensor.speaker_c_speaker_role"
+ROLE_A = "sensor.speaker_a_speaker_role"
+
+
+async def test_multichannel_entities(hass: HomeAssistant, network: FakeNetwork) -> None:
+    """The soundbar gets surround controls, the speakers stereo controls."""
+    for entity_id in (
+        "select.speaker_a_surround_rear_left",
+        "select.speaker_a_surround_rear_right",
+        "switch.speaker_a_surround",
+        "button.speaker_a_test_rear_left",
+        "button.speaker_a_test_rear_right",
+        "button.speaker_a_swap_rear_left_right",
+        "select.speaker_b_stereo_partner_left",
+        "switch.speaker_b_stereo_pair",
+        "button.speaker_b_identify",
+        "button.speaker_b_swap_stereo_left_right",
+    ):
+        assert hass.states.get(entity_id) is not None, entity_id
+    assert hass.states.get("switch.speaker_b_surround") is None
+    assert hass.states.get("button.speaker_a_identify") is None
+    assert hass.states.get("switch.speaker_a_stereo_pair") is None
+    for role in (ROLE_A, ROLE_B, ROLE_C):
+        assert _state(hass, role) == "none"
+    options = hass.states.get("select.speaker_a_surround_rear_left").attributes["options"]
+    assert options == ["None", "Speaker B", "Speaker C"]
+    # Device linking: the select sits on the media player's device.
+    from homeassistant.helpers import entity_registry as er
+
+    reg = er.async_get(hass)
+    assert (
+        reg.async_get("select.speaker_a_surround_rear_left").device_id
+        == reg.async_get(A).device_id
+    )
+
+
+async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
+    """Choose rears, start surround, test, swap, identify, stop."""
+    with pytest.raises(Exception, match="Choose the surround rear"):
+        await _svc(hass, "switch", "turn_on", "switch.speaker_a_surround")
+
+    await _svc(hass, "select", "select_option", "select.speaker_a_surround_rear_left", option="Speaker B")
+    await _svc(hass, "select", "select_option", "select.speaker_a_surround_rear_right", option="Speaker C")
+    assert not [c for c in network.calls if c[0] == "mc_start"]
+
+    await _svc(hass, "switch", "turn_on", "switch.speaker_a_surround")
+    assert network.calls[-1] == (
+        "mc_start", A, "SURROUND_DOUBLE_REAR", "Speaker A Surround", UDN[B], UDN[C]
+    )
+    assert _state(hass, "switch.speaker_a_surround") == "on"
+    assert _state(hass, ROLE_A) == "surround_leader"
+    assert _state(hass, ROLE_B) == "surround_rear_left"
+    assert _state(hass, ROLE_C) == "surround_rear_right"
+
+    await _svc(hass, "button", "press", "button.speaker_a_test_rear_left")
+    assert network.calls[-1] == ("rear_sound", A, "LEFT")
+
+    await _svc(hass, "button", "press", "button.speaker_b_identify")
+    assert network.calls[-1] == ("reaction_sound", B, "LEFT")
+
+    await _svc(hass, "button", "press", "button.speaker_a_swap_rear_left_right")
+    assert network.calls[-1] == ("mc_change_lr", A, UDN[C], UDN[B])
+    assert _state(hass, ROLE_B) == "surround_rear_right"
+    assert _state(hass, "select.speaker_a_surround_rear_left") == "Speaker C"
+
+    await _svc(hass, "button", "press", "button.speaker_b_identify")
+    assert network.calls[-1] == ("reaction_sound", B, "RIGHT")
+
+    await _svc(hass, "switch", "turn_off", "switch.speaker_a_surround")
+    assert network.calls[-1] == ("mc_abort", A)
+    for role in (ROLE_A, ROLE_B, ROLE_C):
+        assert _state(hass, role) == "none"
+
+    with pytest.raises(Exception, match="Turn on surround"):
+        await _svc(hass, "button", "press", "button.speaker_a_test_rear_left")
+
+
+async def test_surround_reselect_while_active(
+    hass: HomeAssistant, network: FakeNetwork
+) -> None:
+    """Changing a rear while surround is on restarts it with the new rear."""
+    await _svc(hass, "select", "select_option", "select.speaker_a_surround_rear_left", option="Speaker B")
+    await _svc(hass, "switch", "turn_on", "switch.speaker_a_surround")
+    assert network.calls[-1][2] == "SURROUND_SINGLE_REAR"
+    await _svc(hass, "select", "select_option", "select.speaker_a_surround_rear_right", option="Speaker C")
+    assert network.calls[-2] == ("mc_abort", A)
+    assert network.calls[-1][2:] == (
+        "SURROUND_DOUBLE_REAR", "Speaker A Surround", UDN[B], UDN[C]
+    )
+
+
+async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
+    """Pair B (left) with C (right), identify, unpair from the other side."""
+    with pytest.raises(Exception, match="Choose the stereo partner"):
+        await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+    await _svc(hass, "select", "select_option", "select.speaker_c_stereo_partner_left", option="Speaker B")
+    await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+    assert network.calls[-1] == ("mc_start", C, "STEREO", "Speaker C Stereo", UDN[B], UDN[C])
+    assert _state(hass, ROLE_B) == "stereo_left"
+    assert _state(hass, ROLE_C) == "stereo_right"
+    assert _state(hass, "switch.speaker_b_stereo_pair") == "on"
+
+    await _svc(hass, "button", "press", "button.speaker_c_identify")
+    assert network.calls[-1] == ("reaction_sound", C, "RIGHT")
+
+    await _svc(hass, "button", "press", "button.speaker_b_swap_stereo_left_right")
+    assert network.calls[-1] == ("mc_change_lr", C, UDN[C], UDN[B])
+
+    # Turning it off on the partner aborts it on the master.
+    await _svc(hass, "switch", "turn_off", "switch.speaker_b_stereo_pair")
+    assert network.calls[-1] == ("mc_abort", C)
+    assert _state(hass, ROLE_B) == "none"
+
+
+async def test_stereo_empty_right_fallback(
+    hass: HomeAssistant, network: FakeNetwork
+) -> None:
+    """A master rejecting its own UDN as RightPlayer is retried with none."""
+    network.stereo_needs_empty_right = True
+    await _svc(hass, "select", "select_option", "select.speaker_c_stereo_partner_left", option="Speaker B")
+    await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+    assert network.calls[-1] == ("mc_start", C, "STEREO", "Speaker C Stereo", UDN[B], "")
+    assert _state(hass, ROLE_B) == "stereo_left"
+    assert _state(hass, ROLE_C) == "stereo_right"

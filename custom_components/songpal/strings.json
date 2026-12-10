@@ -19,6 +19,57 @@
       }
     }
   },
+  "entity": {
+    "button": {
+      "identify": {
+        "name": "Identify"
+      },
+      "swap_stereo": {
+        "name": "Swap stereo left/right"
+      },
+      "swap_surround": {
+        "name": "Swap rear left/right"
+      },
+      "test_rear_left": {
+        "name": "Test rear left"
+      },
+      "test_rear_right": {
+        "name": "Test rear right"
+      }
+    },
+    "select": {
+      "stereo_partner": {
+        "name": "Stereo partner (left)"
+      },
+      "surround_rear_left": {
+        "name": "Surround rear left"
+      },
+      "surround_rear_right": {
+        "name": "Surround rear right"
+      }
+    },
+    "sensor": {
+      "speaker_role": {
+        "name": "Speaker role",
+        "state": {
+          "none": "None",
+          "surround_leader": "Surround leader",
+          "surround_rear_left": "Surround rear left",
+          "surround_rear_right": "Surround rear right",
+          "stereo_left": "Stereo left",
+          "stereo_right": "Stereo right"
+        }
+      }
+    },
+    "switch": {
+      "stereo_pair": {
+        "name": "Stereo pair"
+      },
+      "surround": {
+        "name": "Surround"
+      }
+    }
+  },
   "issues": {
     "deprecated_yaml_import_issue_cannot_connect": {
       "description": "Configuring {integration_title} using YAML is being removed, but the device could not be reached while importing your YAML configuration. Make sure the device is powered on and reachable and restart Home Assistant to try the import again, or remove the `{domain}` configuration from your `configuration.yaml` file and set up the integration from the UI.",

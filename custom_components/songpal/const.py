@@ -14,3 +14,9 @@ SCALARWEB_ST = "urn:schemas-sony-com:service:ScalarWebAPI:1"
 GROUP_ST = "urn:schemas-sony-com:service:Group:1"
 
 SIGNAL_GROUP_UPDATED = f"{DOMAIN}_group_updated"
+SIGNAL_MULTICHANNEL_READY = f"{DOMAIN}_multichannel_ready"
+
+# Config entry options holding the chosen surround rears / stereo partner (UDNs).
+CONF_SURROUND_LEFT = "surround_left"
+CONF_SURROUND_RIGHT = "surround_right"
+CONF_STEREO_PARTNER = "stereo_partner"
