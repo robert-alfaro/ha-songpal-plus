@@ -32,21 +32,19 @@ def async_setup_multichannel_platform(
     they are added from a dispatcher signal once the speaker is reached.
     """
     manager = async_get_group_manager(hass)
-    added = False
+    added: set[str | None] = set()
 
     @callback
     def _async_add(entry_id: str) -> None:
-        nonlocal added
         member = manager.get_entry_member(entry_id)
-        if (
-            added
-            or entry_id != entry.entry_id
-            or member is None
-            or not member.mc_capability
-        ):
+        if entry_id != entry.entry_id or member is None or not member.mc_capability:
             return
-        added = True
-        if entities := factory(manager, member):
+        # Called again when the speaker is reached and its capabilities or
+        # actions changed; only entities not added yet are added.
+        if entities := [
+            e for e in factory(manager, member) if e.unique_id not in added
+        ]:
+            added.update(e.unique_id for e in entities)
             async_add_entities(entities)
 
     entry.async_on_unload(

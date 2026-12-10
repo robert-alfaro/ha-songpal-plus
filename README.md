@@ -55,6 +55,7 @@ On a soundbar (e.g. HT-NT5):
 | Switch **Surround** | Start/stop surround with the chosen rears (one rear = single-rear surround) |
 | Text **Surround name** | The surround setup's name; works like **Stereo pair name** |
 | Buttons **Test rear left** / **Test rear right** | Play the soundbar's test sound on a rear (only while surround is on) |
+| Numbers **Rear left distance** / **Rear right distance** | Each rear's distance from your seat, in metres (0-10 m), as in the Sony app (`X_SetOffsetTimeByDistance`, cm; the other channels are kept) |
 | Button **Swap rear left/right** | Swap the rears (`X_ChangeLR`; only while surround is on) |
 
 On a speaker that can pair (e.g. SRS-ZR5):

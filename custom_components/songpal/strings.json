@@ -37,6 +37,14 @@
         "name": "Test rear right"
       }
     },
+    "number": {
+      "distance_rear_left": {
+        "name": "Rear left distance"
+      },
+      "distance_rear_right": {
+        "name": "Rear right distance"
+      }
+    },
     "select": {
       "stereo_partner": {
         "name": "Stereo partner"

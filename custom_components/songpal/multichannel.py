@@ -44,6 +44,10 @@ class SpeakerRole(StrEnum):
     STEREO_RIGHT = "stereo_right"
 
 
+# Channels of X_Get/SetOffsetTimeByDistance; distances are in cm, 0-1000.
+DISTANCE_CHANNELS = ("FL", "C", "FR", "SL", "SR", "SW")
+DISTANCE_MAX_CM = 1000
+
 STEREO_ROLES = {SpeakerRole.STEREO_LEFT, SpeakerRole.STEREO_RIGHT}
 
 
@@ -105,6 +109,14 @@ class MultiChannelControl:
     async def change_lr(self, left: str, right: str) -> None:
         """Reassign left and right."""
         await self.call("X_ChangeLR", LeftPlayer=left, RightPlayer=right)
+
+    async def offset_distance(self) -> dict[str, Any]:
+        """Return the speaker distances (Method, then cm per channel)."""
+        return await self.call("X_GetOffsetTimeByDistance")
+
+    async def set_offset_distance(self, method: str, distances: dict[str, int]) -> None:
+        """Set the speaker distances in cm (all of FL, C, FR, SL, SR, SW)."""
+        await self.call("X_SetOffsetTimeByDistance", Method=method, **distances)
 
     async def set_group_name(self, index: int, name: str) -> None:
         """Rename the saved setup at an index (the active one's is in state)."""

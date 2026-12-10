@@ -53,6 +53,16 @@ class FakeNetwork:
         # MultiChannel: A is a soundbar, B and C can be rears or a stereo pair.
         self.mc = {_bare(u): self._mc_idle() for u in UDN.values()}
         self.stereo_needs_empty_right = False
+        # The soundbar's speaker distances (cm), as the HT-NT5 reports them.
+        self.distance = {
+            "Method": "CUSTOM",
+            "FL": 300,
+            "C": 300,
+            "FR": 300,
+            "SL": 300,
+            "SR": 300,
+            "SW": 0,
+        }
         # Speakers off the home network (a stereo partner while paired).
         self.offline: set[str] = set()
 
@@ -77,7 +87,11 @@ class FakeNetwork:
                 return True
 
             def has_action(self, action):
-                return action != "X_PlayReactionSound" or eid != A
+                if action == "X_PlayReactionSound":
+                    return eid != A
+                if action == "X_SetOffsetTimeByDistance":
+                    return eid == A
+                return True
 
             async def capability(self):
                 if eid == A:
@@ -112,6 +126,13 @@ class FakeNetwork:
                     raise OSError("X_ChangeLR failed (816)")
                 net.mc[me]["LeftPlayer"] = "" if _bare(left) == me else left
                 net.mc[me]["RightPlayer"] = "" if _bare(right) == me else right
+
+            async def offset_distance(self):
+                return dict(net.distance)
+
+            async def set_offset_distance(self, method, distances):
+                net.calls.append(("mc_set_distance", eid, method, distances))
+                net.distance = {"Method": method, **distances}
 
             async def set_group_name(self, index, name):
                 net.calls.append(("mc_set_name", eid, index, name))
@@ -783,3 +804,21 @@ async def _refresh(hass: HomeAssistant) -> None:
     """
     await async_get_group_manager(hass)._async_refresh_all()
     await hass.async_block_till_done()
+
+
+async def test_surround_distances(hass: HomeAssistant, network: FakeNetwork) -> None:
+    """The soundbar's rear distances, in metres; the others are kept."""
+    assert _state(hass, "number.speaker_a_rear_left_distance") == "3.0"
+    assert _state(hass, "number.speaker_a_rear_right_distance") == "3.0"
+    assert hass.states.get("number.speaker_b_rear_left_distance") is None
+
+    await _svc(
+        hass, "number", "set_value", "number.speaker_a_rear_left_distance", value=2.4
+    )
+    assert network.calls[-1] == (
+        "mc_set_distance",
+        A,
+        "CUSTOM",
+        {"FL": 300, "C": 300, "FR": 300, "SL": 240, "SR": 300, "SW": 0},
+    )
+    assert _state(hass, "number.speaker_a_rear_left_distance") == "2.4"

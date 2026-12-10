@@ -49,6 +49,8 @@ from .const import (
     SIGNAL_MULTICHANNEL_READY,
 )
 from .multichannel import (
+    DISTANCE_CHANNELS,
+    DISTANCE_MAX_CM,
     GROUP_TYPE_NONE,
     GROUP_TYPE_STEREO,
     GROUP_TYPE_SURROUND_DOUBLE,
@@ -64,7 +66,12 @@ GROUP_MANAGER: HassKey[SongpalGroupManager] = HassKey(f"{DOMAIN}_group_manager")
 
 REFRESH_INTERVAL = timedelta(seconds=30)
 # MultiChannel actions worth remembering (saved with the capabilities).
-KNOWN_ACTIONS = ("X_PlayReactionSound", "X_PlayRearSound", "X_SetGroupName")
+KNOWN_ACTIONS = (
+    "X_PlayReactionSound",
+    "X_PlayRearSound",
+    "X_SetGroupName",
+    "X_SetOffsetTimeByDistance",
+)
 UPNP_TIMEOUT = 10
 # Seconds to let speakers settle after a group change before reading it back.
 SETTLE_DELAY = 1
@@ -118,6 +125,8 @@ class GroupMember:
     mc_capability: set[str] = field(default_factory=set)
     mc_actions: set[str] = field(default_factory=set)
     mc_state: dict = field(default_factory=dict)
+    # Speaker distances (soundbar): Method, and cm per channel.
+    mc_distance: dict = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
@@ -160,6 +169,13 @@ class GroupMember:
     def can_identify(self) -> bool:
         """Return whether the speaker can announce its side."""
         return "X_PlayReactionSound" in self.mc_actions
+
+    @property
+    def can_set_distance(self) -> bool:
+        """Return whether the soundbar takes speaker distances."""
+        return self.can_lead_surround and (
+            "X_SetOffsetTimeByDistance" in self.mc_actions
+        )
 
     @property
     def label(self) -> str:
@@ -679,6 +695,22 @@ class SongpalGroupManager:
             )
         await self._async_settle()
 
+    async def async_set_distance(
+        self, member: GroupMember, channel: str, meters: float
+    ) -> None:
+        """Set one speaker's distance from the listening position (metres)."""
+        mc = self._mc(member)
+        async with member.lock:
+            # Read first: the call sets every channel at once.
+            current = await self._call(mc.offset_distance())
+            distances = {c: int(current.get(c) or 0) for c in DISTANCE_CHANNELS}
+            distances[channel] = max(0, min(DISTANCE_MAX_CM, round(meters * 100)))
+            await self._call(
+                mc.set_offset_distance(current.get("Method") or "CUSTOM", distances)
+            )
+            member.mc_distance = await self._call(mc.offset_distance())
+        async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+
     async def async_play_rear_sound(self, leader: GroupMember, speaker: str) -> None:
         """Play the soundbar's test sound on a rear (LEFT, RIGHT or BOTH)."""
         if self.role(leader) is not SpeakerRole.SURROUND_LEADER:
@@ -856,6 +888,8 @@ class SongpalGroupManager:
         await self._async_setup_control(member)
         if member.mc is not None:
             member.mc_state = await self._call(member.mc.state())
+            if member.can_set_distance:
+                member.mc_distance = await self._call(member.mc.offset_distance())
         if member.control is not None:
             await self._async_refresh_group(member)
 
@@ -970,9 +1004,10 @@ class SongpalGroupManager:
             _LOGGER.debug("Unable to set up MultiChannel for %s: %r", member.label, err)
             return
         member.mc = mc
-        known = bool(member.mc_capability)
+        actions = {a for a in KNOWN_ACTIONS if mc.has_action(a)}
+        known = member.mc_capability == capability and member.mc_actions == actions
         member.mc_capability = capability
-        member.mc_actions = {a for a in KNOWN_ACTIONS if mc.has_action(a)}
+        member.mc_actions = actions
         _LOGGER.debug(
             "Surround/stereo enabled for %s, capability %s",
             member.label,
