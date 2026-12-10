@@ -28,9 +28,16 @@ entity id.
 
 ## Install
 
-Copy `custom_components/songpal` into `<config>/custom_components/` and restart.
+With [HACS](https://hacs.xyz): **HACS → ⋮ → Custom repositories**, add
+`https://github.com/robert-alfaro/ha-songpal-plus` as an **Integration**,
+then download **Sony Songpal +** and restart Home Assistant.
+
+Manually: copy `custom_components/songpal` into
+`<config>/custom_components/` and restart.
+
 Your existing Songpal config entries keep working. HA logs a warning that a
-custom integration overrides `songpal`; that is expected.
+custom integration overrides `songpal`; that is expected. To go back to the
+built-in integration, remove this one and restart.
 
 ## How grouping works
 
@@ -157,3 +164,8 @@ logger:
     custom_components.songpal: debug
     songpal: debug
 ```
+
+## License
+
+Apache License 2.0, as Home Assistant: this integration is built on Home
+Assistant's `songpal` integration. See [LICENSE](LICENSE).

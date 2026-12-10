@@ -8,16 +8,16 @@
     "media_entertainment.speakers_audio"
   ],
   "codeowners": [
-    "@rytilahti",
-    "@shenxn"
+    "@robert-alfaro"
   ],
   "config_flow": true,
   "connectivity": [
     "network"
   ],
-  "documentation": "https://www.home-assistant.io/integrations/songpal",
+  "documentation": "https://github.com/robert-alfaro/ha-songpal-plus",
   "integration_type": "device",
   "iot_class": "local_push",
+  "issue_tracker": "https://github.com/robert-alfaro/ha-songpal-plus/issues",
   "loggers": [
     "songpal"
   ],
