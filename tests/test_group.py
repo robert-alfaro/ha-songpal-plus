@@ -54,14 +54,20 @@ class FakeNetwork:
         self.mc = {_bare(u): self._mc_idle() for u in UDN.values()}
         self.stereo_needs_empty_right = False
         # The soundbar's speaker distances (cm), as the HT-NT5 reports them.
-        self.distance = {
-            "Method": "CUSTOM",
-            "FL": 300,
-            "C": 300,
-            "FR": 300,
-            "SL": 300,
-            "SR": 300,
-            "SW": 0,
+        self.offsets = {
+            "distance": {
+                "Method": "CUSTOM",
+                "FL": 300,
+                "C": 300,
+                "FR": 300,
+                "SL": 300,
+                "SR": 300,
+                "SW": 0,
+            },
+            "level": {
+                "Method": "CUSTOM",
+                **dict.fromkeys(("FL", "C", "FR", "SL", "SR", "SW"), 0),
+            },
         }
         # Speakers off the home network (a stereo partner while paired).
         self.offline: set[str] = set()
@@ -89,7 +95,7 @@ class FakeNetwork:
             def has_action(self, action):
                 if action == "X_PlayReactionSound":
                     return eid != A
-                if action == "X_SetOffsetTimeByDistance":
+                if action.startswith("X_SetOffset"):
                     return eid == A
                 return True
 
@@ -127,12 +133,12 @@ class FakeNetwork:
                 net.mc[me]["LeftPlayer"] = "" if _bare(left) == me else left
                 net.mc[me]["RightPlayer"] = "" if _bare(right) == me else right
 
-            async def offset_distance(self):
-                return dict(net.distance)
+            async def offset(self, kind):
+                return dict(net.offsets[kind])
 
-            async def set_offset_distance(self, method, distances):
-                net.calls.append(("mc_set_distance", eid, method, distances))
-                net.distance = {"Method": method, **distances}
+            async def set_offset(self, kind, method, values):
+                net.calls.append(("mc_set_offset", eid, kind, method, values))
+                net.offsets[kind] = {"Method": method, **values}
 
             async def set_group_name(self, index, name):
                 net.calls.append(("mc_set_name", eid, index, name))
@@ -807,7 +813,7 @@ async def _refresh(hass: HomeAssistant) -> None:
 
 
 async def test_surround_distances(hass: HomeAssistant, network: FakeNetwork) -> None:
-    """The soundbar's rear distances, in metres; the others are kept."""
+    """The soundbar's rear distances (m) and levels (dB); others are kept."""
     assert _state(hass, "number.speaker_a_rear_left_distance") == "3.0"
     assert _state(hass, "number.speaker_a_rear_right_distance") == "3.0"
     assert hass.states.get("number.speaker_b_rear_left_distance") is None
@@ -816,9 +822,24 @@ async def test_surround_distances(hass: HomeAssistant, network: FakeNetwork) -> 
         hass, "number", "set_value", "number.speaker_a_rear_left_distance", value=2.4
     )
     assert network.calls[-1] == (
-        "mc_set_distance",
+        "mc_set_offset",
         A,
+        "distance",
         "CUSTOM",
         {"FL": 300, "C": 300, "FR": 300, "SL": 240, "SR": 300, "SW": 0},
     )
     assert _state(hass, "number.speaker_a_rear_left_distance") == "2.4"
+
+    # Levels: dB, raw in 0.1 dB.
+    assert _state(hass, "number.speaker_a_rear_right_level") == "0.0"
+    await _svc(
+        hass, "number", "set_value", "number.speaker_a_rear_right_level", value=-2.5
+    )
+    assert network.calls[-1] == (
+        "mc_set_offset",
+        A,
+        "level",
+        "CUSTOM",
+        {"FL": 0, "C": 0, "FR": 0, "SL": 0, "SR": -25, "SW": 0},
+    )
+    assert _state(hass, "number.speaker_a_rear_right_level") == "-2.5"

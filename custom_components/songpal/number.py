@@ -1,16 +1,18 @@
-"""Surround speaker distances for Songpal soundbars."""
+"""Surround speaker distances and levels for Songpal soundbars."""
 
 from typing import override
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfLength
+from homeassistant.const import EntityCategory, UnitOfLength, UnitOfSoundPressure
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
 from .group import GroupMember, SongpalGroupManager
-from .multichannel import DISTANCE_MAX_CM
+from .multichannel import OFFSET_DISTANCE, OFFSET_LEVEL, OFFSETS
+
+REARS = (("left", "SL"), ("right", "SR"))
 
 
 async def async_setup_entry(
@@ -18,32 +20,34 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the distance numbers."""
+    """Set up the distance and level numbers."""
 
     def _factory(manager: SongpalGroupManager, member: GroupMember):
-        if not member.can_set_distance:
-            return []
-        return [
-            DistanceNumber(manager, member, "distance_rear_left", "SL"),
-            DistanceNumber(manager, member, "distance_rear_right", "SR"),
-        ]
+        entities: list[NumberEntity] = []
+        kinds = member.offset_kinds
+        if OFFSET_DISTANCE in kinds:
+            entities += [
+                DistanceNumber(manager, member, f"distance_rear_{side}", channel)
+                for side, channel in REARS
+            ]
+        if OFFSET_LEVEL in kinds:
+            entities += [
+                LevelNumber(manager, member, f"level_rear_{side}", channel)
+                for side, channel in REARS
+            ]
+        return entities
 
     async_setup_multichannel_platform(hass, entry, async_add_entities, _factory)
 
 
-class DistanceNumber(SongpalMultiChannelEntity, NumberEntity):
-    """A speaker's distance from the listening position, as in the Sony app.
-
-    The soundbar delays the nearer speakers so the sound arrives together.
-    """
+class _OffsetNumber(SongpalMultiChannelEntity, NumberEntity):
+    """One channel of a soundbar's per channel offset, as in the Sony app."""
 
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_device_class = NumberDeviceClass.DISTANCE
-    _attr_native_unit_of_measurement = UnitOfLength.METERS
-    _attr_native_min_value = 0
-    _attr_native_max_value = DISTANCE_MAX_CM / 100
-    _attr_native_step = 0.1
     _attr_mode = NumberMode.BOX
+    _kind: str
+    # Raw units per displayed unit.
+    _scale: int
 
     def __init__(
         self,
@@ -55,21 +59,51 @@ class DistanceNumber(SongpalMultiChannelEntity, NumberEntity):
         """Initialize."""
         super().__init__(manager, member, key)
         self._channel = channel
+        _, _, low, high = OFFSETS[self._kind]
+        self._attr_native_min_value = low / self._scale
+        self._attr_native_max_value = high / self._scale
 
     @property
     @override
     def available(self) -> bool:
-        """Return whether the soundbar reported its distances."""
-        return super().available and self._channel in self.member.mc_distance
+        """Return whether the soundbar reported the value."""
+        return super().available and self._channel in self.member.mc_offsets.get(
+            self._kind, {}
+        )
 
     @property
     @override
     def native_value(self) -> float | None:
-        """Return the distance in metres."""
-        value = self.member.mc_distance.get(self._channel)
-        return None if value is None else int(value) / 100
+        """Return the value."""
+        value = self.member.mc_offsets.get(self._kind, {}).get(self._channel)
+        return None if value is None else int(value) / self._scale
 
     @override
     async def async_set_native_value(self, value: float) -> None:
-        """Set the distance."""
-        await self._manager.async_set_distance(self.member, self._channel, value)
+        """Set the value."""
+        await self._manager.async_set_offset(
+            self.member, self._kind, self._channel, round(value * self._scale)
+        )
+
+
+class DistanceNumber(_OffsetNumber):
+    """A rear's distance from the listening position (raw: cm).
+
+    The soundbar delays the nearer speakers so the sound arrives together.
+    """
+
+    _kind = OFFSET_DISTANCE
+    _scale = 100
+    _attr_device_class = NumberDeviceClass.DISTANCE
+    _attr_native_unit_of_measurement = UnitOfLength.METERS
+    _attr_native_step = 0.1
+
+
+class LevelNumber(_OffsetNumber):
+    """A rear's level (raw: 0.1 dB; the Sony app uses 0.5 dB steps)."""
+
+    _kind = OFFSET_LEVEL
+    _scale = 10
+    # A relative level, not a sound pressure: no device class.
+    _attr_native_unit_of_measurement = UnitOfSoundPressure.DECIBEL
+    _attr_native_step = 0.5

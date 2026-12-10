@@ -43,6 +43,12 @@
       },
       "distance_rear_right": {
         "name": "Rear right distance"
+      },
+      "level_rear_left": {
+        "name": "Rear left level"
+      },
+      "level_rear_right": {
+        "name": "Rear right level"
       }
     },
     "select": {

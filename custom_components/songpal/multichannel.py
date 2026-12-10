@@ -44,9 +44,21 @@ class SpeakerRole(StrEnum):
     STEREO_RIGHT = "stereo_right"
 
 
-# Channels of X_Get/SetOffsetTimeByDistance; distances are in cm, 0-1000.
-DISTANCE_CHANNELS = ("FL", "C", "FR", "SL", "SR", "SW")
-DISTANCE_MAX_CM = 1000
+# Channels of the X_Get/SetOffset* calls, which set all of them at once.
+OFFSET_CHANNELS = ("FL", "C", "FR", "SL", "SR", "SW")
+# Per channel offset kinds: (get action, set action, raw min, raw max).
+# Distance is in cm (0-10 m); level in 0.1 dB (-10 to +10 dB).
+OFFSET_DISTANCE = "distance"
+OFFSET_LEVEL = "level"
+OFFSETS = {
+    OFFSET_DISTANCE: (
+        "X_GetOffsetTimeByDistance",
+        "X_SetOffsetTimeByDistance",
+        0,
+        1000,
+    ),
+    OFFSET_LEVEL: ("X_GetOffsetLevel", "X_SetOffsetLevel", -100, 100),
+}
 
 STEREO_ROLES = {SpeakerRole.STEREO_LEFT, SpeakerRole.STEREO_RIGHT}
 
@@ -110,13 +122,13 @@ class MultiChannelControl:
         """Reassign left and right."""
         await self.call("X_ChangeLR", LeftPlayer=left, RightPlayer=right)
 
-    async def offset_distance(self) -> dict[str, Any]:
-        """Return the speaker distances (Method, then cm per channel)."""
-        return await self.call("X_GetOffsetTimeByDistance")
+    async def offset(self, kind: str) -> dict[str, Any]:
+        """Return a per channel offset (Method, then a raw value per channel)."""
+        return await self.call(OFFSETS[kind][0])
 
-    async def set_offset_distance(self, method: str, distances: dict[str, int]) -> None:
-        """Set the speaker distances in cm (all of FL, C, FR, SL, SR, SW)."""
-        await self.call("X_SetOffsetTimeByDistance", Method=method, **distances)
+    async def set_offset(self, kind: str, method: str, values: dict[str, int]) -> None:
+        """Set a per channel offset (raw values for all OFFSET_CHANNELS)."""
+        await self.call(OFFSETS[kind][1], Method=method, **values)
 
     async def set_group_name(self, index: int, name: str) -> None:
         """Rename the saved setup at an index (the active one's is in state)."""
