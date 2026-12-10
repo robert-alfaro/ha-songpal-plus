@@ -103,6 +103,10 @@ class MultiChannelControl:
         """Reassign left and right."""
         await self.call("X_ChangeLR", LeftPlayer=left, RightPlayer=right)
 
+    async def set_group_name(self, index: int, name: str) -> None:
+        """Rename the saved setup at an index (the active one's is in state)."""
+        await self.call("X_SetGroupName", Index=index, GroupName=name)
+
     async def play_rear_sound(self, speaker: str) -> None:
         """Play the test sound on a rear speaker (LEFT, RIGHT or BOTH)."""
         await self.call("X_PlayRearSound", RearSpeaker=speaker)

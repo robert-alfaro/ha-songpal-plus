@@ -86,6 +86,8 @@ class FakeNetwork:
                 net.mc[me] = {
                     "State": "ACTIVE",
                     "GroupType": group_type,
+                    "GroupName": name,
+                    "GroupMemoryCurrentIndex": 0,
                     "LeftPlayer": "" if _bare(left) == me else left,
                     "RightPlayer": "" if _bare(right) == me else right,
                 }
@@ -100,6 +102,10 @@ class FakeNetwork:
                     raise OSError("X_ChangeLR failed (816)")
                 net.mc[me]["LeftPlayer"] = "" if _bare(left) == me else left
                 net.mc[me]["RightPlayer"] = "" if _bare(right) == me else right
+
+            async def set_group_name(self, index, name):
+                net.calls.append(("mc_set_name", eid, index, name))
+                net.mc[me]["GroupName"] = name
 
             async def play_rear_sound(self, speaker):
                 net.calls.append(("rear_sound", eid, speaker))
@@ -585,3 +591,39 @@ async def test_inputs_unsupported_stays_available(
     async_dispatcher_send(hass, SIGNAL_GROUP_UPDATED)
     await hass.async_block_till_done()
     assert hass.states.get(B).attributes.get("source_list")
+
+
+async def test_setup_names(hass: HomeAssistant, network: FakeNetwork) -> None:
+    """Name a pair before starting it, rename it while active, reset it."""
+    name_b, name_c = (
+        "text.speaker_b_stereo_pair_name",
+        "text.speaker_c_stereo_pair_name",
+    )
+    assert _state(hass, name_c) == "Speaker C Stereo"
+    assert _state(hass, "text.speaker_a_surround_name") == "Speaker A Surround"
+    assert hass.states.get("text.speaker_a_stereo_pair_name") is None
+
+    await _svc(hass, "text", "set_value", name_c, value="Living room")
+    assert _state(hass, name_c) == "Living room"
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_c_stereo_partner_left",
+        option="Speaker B",
+    )
+    await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+    assert network.calls[-1][:4] == ("mc_start", C, "STEREO", "Living room")
+    # The partner shows the pair's name too.
+    assert _state(hass, name_b) == "Living room"
+
+    # Renaming from the partner renames the active pair on the master.
+    await _svc(hass, "text", "set_value", name_b, value="Den")
+    assert network.calls[-1] == ("mc_set_name", C, 0, "Den")
+    assert _state(hass, name_c) == "Den"
+
+    # Re-pairing keeps the name; an empty name goes back to the default.
+    await _svc(hass, "switch", "turn_off", "switch.speaker_c_stereo_pair")
+    assert _state(hass, name_c) == "Den"
+    await _svc(hass, "text", "set_value", name_c, value="")
+    assert _state(hass, name_c) == "Speaker C Stereo"

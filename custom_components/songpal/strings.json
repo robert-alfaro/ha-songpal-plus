@@ -68,6 +68,14 @@
       "surround": {
         "name": "Surround"
       }
+    },
+    "text": {
+      "stereo_name": {
+        "name": "Stereo pair name"
+      },
+      "surround_name": {
+        "name": "Surround name"
+      }
     }
   },
   "issues": {

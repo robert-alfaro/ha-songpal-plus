@@ -31,8 +31,10 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_ENDPOINT,
+    CONF_STEREO_NAME,
     CONF_STEREO_PARTNER,
     CONF_SURROUND_LEFT,
+    CONF_SURROUND_NAME,
     CONF_SURROUND_RIGHT,
     CONF_UDN,
     CONF_UPNP_LOCATION,
@@ -488,7 +490,7 @@ class SongpalGroupManager:
             await self._call(
                 mc.start(
                     group_type,
-                    f"{leader.name} Surround",
+                    self._stored_name(leader, CONF_SURROUND_NAME),
                     left.udn if left else "",
                     right.udn if right else "",
                 )
@@ -509,7 +511,7 @@ class SongpalGroupManager:
             raise ServiceValidationError(
                 f"Choose the stereo partner of {member.name} first"
             )
-        name = f"{member.name} Stereo"
+        name = self._stored_name(member, CONF_STEREO_NAME)
         await self._async_leave_multiroom([member, partner])
         async with member.lock:
             try:
@@ -548,6 +550,58 @@ class SongpalGroupManager:
                     CONF_SURROUND_LEFT: options.get(CONF_SURROUND_RIGHT),
                     CONF_SURROUND_RIGHT: options.get(CONF_SURROUND_LEFT),
                 },
+            )
+        await self._async_settle()
+
+    # Setup names
+
+    @staticmethod
+    def _stored_name(member: GroupMember, option: str) -> str:
+        """Return the saved name for a setup this speaker leads, or a default."""
+        if name := member.entry.options.get(option):
+            return name
+        suffix = "Stereo" if option == CONF_STEREO_NAME else "Surround"
+        return f"{member.name} {suffix}"
+
+    def _active_leader(self, member: GroupMember, option: str) -> GroupMember | None:
+        """Return the leader of the active setup of this kind, if any."""
+        role = self.role(member)
+        if option == CONF_STEREO_NAME:
+            if role not in (SpeakerRole.STEREO_LEFT, SpeakerRole.STEREO_RIGHT):
+                return None
+        elif role is not SpeakerRole.SURROUND_LEADER:
+            return None
+        return self.owner(member)
+
+    def setup_name(self, member: GroupMember, option: str) -> str:
+        """Return the name of the active setup, else the one it would start with."""
+        if (leader := self._active_leader(member, option)) is not None and (
+            name := leader.mc_state.get("GroupName")
+        ):
+            return name
+        return self._stored_name(member, option)
+
+    async def async_set_setup_name(
+        self, member: GroupMember, option: str, name: str
+    ) -> None:
+        """Save a setup name; rename the setup on the speaker if it is active.
+
+        An empty name goes back to the default.
+        """
+        leader = self._active_leader(member, option)
+        target = leader or member
+        self.hass.config_entries.async_update_entry(
+            target.entry, options={**target.entry.options, option: name.strip() or None}
+        )
+        if leader is None:
+            async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+            return
+        index = int(leader.mc_state.get("GroupMemoryCurrentIndex") or 0)
+        async with leader.lock:
+            await self._call(
+                self._mc(leader).set_group_name(
+                    index, self._stored_name(leader, option)
+                )
             )
         await self._async_settle()
 
