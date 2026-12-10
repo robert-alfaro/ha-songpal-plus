@@ -74,7 +74,7 @@ async def async_setup_entry(
                     _in_stereo,
                 )
             )
-        if member.mc is not None and member.mc.has_action("X_PlayReactionSound"):
+        if member.can_identify:
             entities.append(
                 SongpalButton(
                     manager,

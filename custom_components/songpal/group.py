@@ -22,6 +22,7 @@ from async_upnp_client.exceptions import UpnpError
 from songpal.group import GroupControl
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_NAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -31,6 +32,8 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_ENDPOINT,
+    CONF_MC_ACTIONS,
+    CONF_MC_CAPABILITY,
     CONF_STEREO_NAME,
     CONF_STEREO_PARTNER,
     CONF_SURROUND_LEFT,
@@ -59,6 +62,8 @@ _LOGGER = logging.getLogger(__name__)
 GROUP_MANAGER: HassKey[SongpalGroupManager] = HassKey(f"{DOMAIN}_group_manager")
 
 REFRESH_INTERVAL = timedelta(seconds=30)
+# MultiChannel actions worth remembering (saved with the capabilities).
+KNOWN_ACTIONS = ("X_PlayReactionSound", "X_PlayRearSound", "X_SetGroupName")
 UPNP_TIMEOUT = 10
 # Seconds to let speakers settle after a group change before reading it back.
 SETTLE_DELAY = 1
@@ -91,11 +96,13 @@ def _parse_udn_list(value: str | None) -> list[str]:
 
 @dataclass
 class GroupMember:
-    """Grouping state of one Songpal entity."""
+    """Grouping state of one Songpal speaker (config entry)."""
 
-    entity_id: str
     name: str
     entry: ConfigEntry
+    # The speaker's media player, once it is set up (a stereo partner or
+    # surround rear is offline while in a setup, so it may never be).
+    entity_id: str | None = None
     location: str | None = None
     udn: str | None = None
     control: GroupControl | None = None
@@ -108,6 +115,7 @@ class GroupMember:
     mc: MultiChannelControl | None = None
     mc_unsupported: bool = False
     mc_capability: set[str] = field(default_factory=set)
+    mc_actions: set[str] = field(default_factory=set)
     mc_state: dict = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -148,6 +156,16 @@ class GroupMember:
         return normalize_udn(self.mc_state.get("RightPlayer"))
 
     @property
+    def can_identify(self) -> bool:
+        """Return whether the speaker can announce its side."""
+        return "X_PlayReactionSound" in self.mc_actions
+
+    @property
+    def label(self) -> str:
+        """Return a name for log messages."""
+        return self.entity_id or self.name
+
+    @property
     def key(self) -> str | None:
         """Return the normalized UDN."""
         return normalize_udn(self.udn)
@@ -167,7 +185,7 @@ def async_get_group_manager(hass: HomeAssistant) -> SongpalGroupManager:
 
 
 class SongpalGroupManager:
-    """Keep track of Songpal speaker groups, by entity id."""
+    """Keep track of Songpal speakers, by config entry id."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the manager."""
@@ -178,31 +196,55 @@ class SongpalGroupManager:
     # ------------------------------------------------------------------
     # Registration
 
-    async def async_register(
-        self, entity_id: str, name: str, entry: ConfigEntry
-    ) -> None:
-        """Start tracking the grouping state of an entity."""
-        member = GroupMember(
-            entity_id=entity_id,
-            name=name,
+    @callback
+    def async_register_entry(self, entry: ConfigEntry) -> None:
+        """Start tracking a speaker, whether or not it is reachable now.
+
+        Its UDN and surround/stereo capabilities are saved on the entry, so a
+        stereo partner or surround rear (offline while in a setup) is still
+        known, and its setup controls work through the leader.
+        """
+        self._members[entry.entry_id] = GroupMember(
+            name=entry.data[CONF_NAME],
             entry=entry,
             location=entry.data.get(CONF_UPNP_LOCATION),
             udn=entry.data.get(CONF_UDN),
+            mc_capability=set(entry.data.get(CONF_MC_CAPABILITY, [])),
+            mc_actions=set(entry.data.get(CONF_MC_ACTIONS, [])),
         )
-        self._members[entity_id] = member
         if self._unsub_refresh is None:
             self._unsub_refresh = async_track_time_interval(
                 self.hass, self._async_refresh_all, REFRESH_INTERVAL
             )
-        await self._async_refresh_and_notify([member])
 
     @callback
-    def async_unregister(self, entity_id: str) -> None:
-        """Stop tracking an entity."""
-        self._members.pop(entity_id, None)
+    def async_unregister_entry(self, entry_id: str) -> None:
+        """Stop tracking a speaker."""
+        self._members.pop(entry_id, None)
         if not self._members and self._unsub_refresh is not None:
             self._unsub_refresh()
             self._unsub_refresh = None
+        async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+
+    async def async_attach(self, entry: ConfigEntry, entity_id: str) -> None:
+        """Link a speaker's media player, and read its state."""
+        member = self._members[entry.entry_id]
+        member.entity_id = entity_id
+        await self._async_refresh_and_notify([member])
+
+    @callback
+    def async_rename(self, entry: ConfigEntry, entity_id: str) -> None:
+        """Follow a media player entity id change."""
+        if (member := self._members.get(entry.entry_id)) is not None:
+            member.entity_id = entity_id
+        async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+
+    @callback
+    def async_detach(self, entry: ConfigEntry, entity_id: str) -> None:
+        """Unlink a speaker's media player (removed or renamed)."""
+        member = self._members.get(entry.entry_id)
+        if member is not None and member.entity_id == entity_id:
+            member.entity_id = None
         async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
 
     # ------------------------------------------------------------------
@@ -210,20 +252,33 @@ class SongpalGroupManager:
 
     def get_member(self, entity_id: str) -> GroupMember | None:
         """Return the member for a media player entity id."""
-        return self._members.get(entity_id)
+        return next(
+            (m for m in self._members.values() if m.entity_id == entity_id), None
+        )
 
-    def multichannel_members(self) -> list[GroupMember]:
-        """Return the members whose MultiChannel service is connected."""
-        return [m for m in self._members.values() if m.mc is not None]
+    def get_entry_member(self, entry_id: str) -> GroupMember | None:
+        """Return the member for a config entry id."""
+        return self._members.get(entry_id)
+
+    def mc_usable(self, member: GroupMember) -> bool:
+        """Return whether surround/stereo controls work for this speaker.
+
+        Either its own MultiChannel service is reachable, or it is in a setup
+        led by a reachable speaker (which then acts for it).
+        """
+        if member.mc is not None:
+            return True
+        owner = self.owner(member)
+        return owner is not None and owner is not member and owner.mc is not None
 
     def supports_grouping(self, entity_id: str) -> bool:
         """Return whether the entity can be grouped."""
-        member = self._members.get(entity_id)
+        member = self.get_member(entity_id)
         return member is not None and member.available
 
     def group_members(self, entity_id: str) -> list[str] | None:
         """Return the group of an entity, master first."""
-        member = self._members.get(entity_id)
+        member = self.get_member(entity_id)
         if member is None or not member.available:
             return None
         if not member.grouped:
@@ -240,10 +295,15 @@ class SongpalGroupManager:
         return group
 
     def _master_group(self, master: GroupMember) -> list[str]:
+        assert master.entity_id is not None
         slaves = (self._by_udn(udn) for udn in master.slave_udns)
         members = [
             master.entity_id,
-            *(s.entity_id for s in slaves if s is not None and s is not master),
+            *(
+                s.entity_id
+                for s in slaves
+                if s is not None and s is not master and s.entity_id is not None
+            ),
         ]
         # Slaves that report this master even if its SlaveList did not parse.
         for other in self._members.values():
@@ -252,6 +312,7 @@ class SongpalGroupManager:
                 and not other.is_master
                 and other.master_udn is not None
                 and other.master_udn == master.key
+                and other.entity_id is not None
                 and other.entity_id not in members
             ):
                 members.append(other.entity_id)
@@ -276,7 +337,7 @@ class SongpalGroupManager:
         for entity_id in entity_ids:
             if entity_id == master_id:
                 continue
-            slave = self._members.get(entity_id)
+            slave = self.get_member(entity_id)
             if slave is None or not slave.available:
                 raise ServiceValidationError(
                     f"{entity_id} is not a Songpal speaker that supports grouping"
@@ -332,7 +393,7 @@ class SongpalGroupManager:
                 except HomeAssistantError as err:
                     raise HomeAssistantError(
                         f"The speaker did not accept removing {entity_id} from "
-                        f"the group ({err}); unjoin {master.entity_id} to "
+                        f"the group ({err}); unjoin {master.label} to "
                         "dissolve the whole group instead"
                     ) from err
 
@@ -466,11 +527,11 @@ class SongpalGroupManager:
                     f"{member.name} is in a multiroom group led by a speaker Home "
                     "Assistant does not manage; ungroup it first"
                 )
-            masters[master.entity_id] = master
+            masters[master.entry.entry_id] = master
         for master in masters.values():
             _LOGGER.info(
                 "Ending the multiroom group of %s to start surround/stereo",
-                master.entity_id,
+                master.label,
             )
             async with master.lock:
                 await self._call(self._control(master).abort())
@@ -678,13 +739,13 @@ class SongpalGroupManager:
 
     def _slaves_of(self, master: GroupMember) -> list[GroupMember]:
         return [
-            self._members[e]
+            m
             for e in self._master_group(master)
-            if e != master.entity_id and e in self._members
+            if e != master.entity_id and (m := self.get_member(e)) is not None
         ]
 
     def _require(self, entity_id: str) -> GroupMember:
-        member = self._members.get(entity_id)
+        member = self.get_member(entity_id)
         if member is None or not member.available:
             raise ServiceValidationError(
                 f"Grouping is not available for {entity_id}: its UPnP group "
@@ -718,9 +779,38 @@ class SongpalGroupManager:
         for member, result in zip(members, results, strict=True):
             if isinstance(result, Exception):
                 _LOGGER.debug(
-                    "Unable to refresh group state of %s: %r", member.entity_id, result
+                    "Unable to refresh group state of %s: %r", member.label, result
                 )
+        self._async_infer_capabilities()
         async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+
+    @callback
+    def _async_infer_capabilities(self) -> None:
+        """Give an offline speaker in a setup the capability it is used with.
+
+        A stereo partner or surround rear that has never been reached (so
+        has no saved capabilities) still gets its controls this way. They
+        are not saved: the real ones are, once the speaker is reached.
+        """
+        for member in self._members.values():
+            if member.mc_capability or member.key is None:
+                continue
+            for other in self._members.values():
+                if (
+                    other is member
+                    or other.mc_type == GROUP_TYPE_NONE
+                    or member.key not in (other.mc_left, other.mc_right)
+                ):
+                    continue
+                member.mc_capability = {
+                    GROUP_TYPE_STEREO
+                    if other.mc_type == GROUP_TYPE_STEREO
+                    else GROUP_TYPE_SURROUND_DOUBLE
+                }
+                async_dispatcher_send(
+                    self.hass, SIGNAL_MULTICHANNEL_READY, member.entry.entry_id
+                )
+                break
 
     async def _async_refresh(self, member: GroupMember) -> None:
         """Read the group and surround/stereo state of one speaker."""
@@ -733,7 +823,7 @@ class SongpalGroupManager:
     async def _async_refresh_group(self, member: GroupMember) -> None:
         """Read the multiroom group state of one speaker."""
         state = await self._call(self._control(member).state())
-        _LOGGER.debug("Group state of %s: %s", member.entity_id, state)
+        _LOGGER.debug("Group state of %s: %s", member.label, state)
 
         mode = (state.GroupMode or "IDLE").upper()
         member.grouped = mode != "IDLE"
@@ -794,7 +884,7 @@ class SongpalGroupManager:
         except (UpnpError, TimeoutError, OSError) as err:
             _LOGGER.debug(
                 "Unable to read UPnP description of %s at %s: %r",
-                member.entity_id,
+                member.label,
                 member.location,
                 err,
             )
@@ -805,7 +895,7 @@ class SongpalGroupManager:
         if not found:
             _LOGGER.info(
                 "%s has no UPnP group service; grouping disabled for it",
-                member.entity_id,
+                member.label,
             )
             member.unsupported = True
             return
@@ -813,7 +903,7 @@ class SongpalGroupManager:
         member.control = control
         _LOGGER.debug(
             "Grouping enabled for %s (%s, %s)",
-            member.entity_id,
+            member.label,
             member.location,
             member.udn,
         )
@@ -827,24 +917,28 @@ class SongpalGroupManager:
                 if not await mc.connect():
                     _LOGGER.info(
                         "%s has no MultiChannel service; no surround/stereo",
-                        member.entity_id,
+                        member.label,
                     )
                     member.mc_unsupported = True
                     return
                 capability = await mc.capability()
         except (UpnpError, TimeoutError, OSError) as err:
-            _LOGGER.debug(
-                "Unable to set up MultiChannel for %s: %r", member.entity_id, err
-            )
+            _LOGGER.debug("Unable to set up MultiChannel for %s: %r", member.label, err)
             return
         member.mc = mc
+        known = bool(member.mc_capability)
         member.mc_capability = capability
+        member.mc_actions = {a for a in KNOWN_ACTIONS if mc.has_action(a)}
         _LOGGER.debug(
             "Surround/stereo enabled for %s, capability %s",
-            member.entity_id,
+            member.label,
             capability,
         )
-        async_dispatcher_send(self.hass, SIGNAL_MULTICHANNEL_READY, member.entity_id)
+        self._async_store(member)
+        if not known:
+            async_dispatcher_send(
+                self.hass, SIGNAL_MULTICHANNEL_READY, member.entry.entry_id
+            )
 
     async def _async_resolve_upnp(self, member: GroupMember) -> None:
         """Look the speaker up in the SSDP discovery cache by host."""
@@ -879,12 +973,9 @@ class SongpalGroupManager:
     def _async_store(self, member: GroupMember) -> None:
         """Remember the UPnP details on the config entry."""
         data = member.entry.data
-        if (
-            data.get(CONF_UPNP_LOCATION) == member.location
-            and data.get(CONF_UDN) == member.udn
-        ):
-            return
-        self.hass.config_entries.async_update_entry(
-            member.entry,
-            data={**data, CONF_UPNP_LOCATION: member.location, CONF_UDN: member.udn},
-        )
+        new = {**data, CONF_UPNP_LOCATION: member.location, CONF_UDN: member.udn}
+        if member.mc_capability:
+            new[CONF_MC_CAPABILITY] = sorted(member.mc_capability)
+            new[CONF_MC_ACTIONS] = sorted(member.mc_actions)
+        if new != data:
+            self.hass.config_entries.async_update_entry(member.entry, data=new)

@@ -121,10 +121,17 @@ class SongpalEntity(MediaPlayerEntity):
                 self.hass, SIGNAL_GROUP_UPDATED, self._async_group_updated
             )
         )
-        # Unregister must run even if the registration's first refresh fails.
-        entity_id = self.entity_id
-        self.async_on_remove(lambda: manager.async_unregister(entity_id))
-        await manager.async_register(entity_id, self._name, entry)
+        # Detach must run even if the first refresh fails.
+        self.async_on_remove(lambda: manager.async_detach(entry, self.entity_id))
+        await manager.async_attach(entry, self.entity_id)
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Follow an entity id change (made in place, without re-adding)."""
+        super().async_entity_id_changed(old_entity_id)
+        entry = self.platform.config_entry
+        assert entry is not None
+        async_get_group_manager(self.hass).async_rename(entry, self.entity_id)
 
     @callback
     def _async_group_updated(self) -> None:

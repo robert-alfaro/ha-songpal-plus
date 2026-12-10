@@ -13,6 +13,7 @@ from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_ENDPOINT, DOMAIN
+from .group import async_get_group_manager
 from .services import async_setup_services
 
 SONGPAL_CONFIG_SCHEMA = probatio.Schema(
@@ -111,9 +112,13 @@ async def _async_import_yaml(
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Set up songpal media player."""
+    # Tracked per entry, so a speaker's setup controls exist even while its
+    # media player cannot connect (a stereo partner is offline while paired).
+    async_get_group_manager(hass).async_register_entry(entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Unload songpal media player."""
     await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    async_get_group_manager(hass).async_unregister_entry(entry.entry_id)

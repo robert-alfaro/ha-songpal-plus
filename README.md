@@ -73,9 +73,11 @@ rear or partner while the setup is active restarts it with the new choice.
 The choices are saved in the config entry's options.
 
 While a pair or surround setup is on, the partner/rears leave the home network
-(the leader talks to them directly), so their media players are unavailable
-but their Swap and Stereo pair controls still work (they are sent to the
-leader). The
+(the leader talks to them directly), so their media players are unavailable.
+Their other entities stay available, filled in from the leader: role,
+partner, pair name, and the Swap / Stereo pair controls (sent to the
+leader). The speakers' capabilities are saved on the config entry, so this
+also works when Home Assistant starts while they are paired. The
 leader keeps its inputs, so HDMI on the leader plays on both speakers. When a
 setup ends, the speakers are looked for again after 15 seconds.
 

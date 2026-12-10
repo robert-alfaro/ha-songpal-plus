@@ -24,34 +24,35 @@ def async_setup_multichannel_platform(
     async_add_entities: AddConfigEntryEntitiesCallback,
     factory: EntityFactory,
 ) -> None:
-    """Add a platform's entities once a speaker's MultiChannel service is known.
+    """Add a platform's entities once a speaker's capabilities are known.
 
-    The capabilities (soundbar, rear, stereo) are only known after the media
-    player has found the speaker's UPnP description, so entities are added
-    later, from a dispatcher signal.
+    They are saved on the config entry after the first connection, so the
+    entities are added right away from then on, even while the speaker is
+    offline (a stereo partner or surround rear in a setup). Before that,
+    they are added from a dispatcher signal once the speaker is reached.
     """
     manager = async_get_group_manager(hass)
-    added: set[str] = set()
+    added = False
 
     @callback
-    def _async_add(entity_id: str) -> None:
-        member = manager.get_member(entity_id)
+    def _async_add(entry_id: str) -> None:
+        nonlocal added
+        member = manager.get_entry_member(entry_id)
         if (
-            member is None
-            or member.mc is None
-            or member.entry.entry_id != entry.entry_id
-            or entity_id in added
+            added
+            or entry_id != entry.entry_id
+            or member is None
+            or not member.mc_capability
         ):
             return
-        added.add(entity_id)
+        added = True
         if entities := factory(manager, member):
             async_add_entities(entities)
 
     entry.async_on_unload(
         async_dispatcher_connect(hass, SIGNAL_MULTICHANNEL_READY, _async_add)
     )
-    for member in manager.multichannel_members():
-        _async_add(member.entity_id)
+    _async_add(entry.entry_id)
 
 
 class SongpalMultiChannelEntity(Entity):
@@ -65,17 +66,24 @@ class SongpalMultiChannelEntity(Entity):
     ) -> None:
         """Initialize."""
         self._manager = manager
-        self._media_player_id = member.entity_id
+        self._entry_id = member.entry.entry_id
         self._last_member = member
         self._attr_translation_key = key
-        # Same config entry as the media player: share its device, whose
-        # identifier is the media player's unique id (the MAC address).
-        registry_entry = er.async_get(manager.hass).async_get(member.entity_id)
-        if registry_entry is not None and registry_entry.unique_id:
-            self._attr_unique_id = f"{registry_entry.unique_id}_{key}"
-            self._attr_device_info = DeviceInfo(
-                identifiers={(DOMAIN, registry_entry.unique_id)}
-            )
+        # Share the media player's device, whose identifier is the media
+        # player's unique id (the MAC address). Found through the registry,
+        # so it works while the speaker is offline.
+        registry = er.async_get(manager.hass)
+        mp_unique_id = next(
+            (
+                reg.unique_id
+                for reg in er.async_entries_for_config_entry(registry, self._entry_id)
+                if reg.domain == "media_player"
+            ),
+            None,
+        )
+        if mp_unique_id:
+            self._attr_unique_id = f"{mp_unique_id}_{key}"
+            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mp_unique_id)})
         else:
             self._attr_unique_id = f"{member.key}_{key}"
 
@@ -83,19 +91,19 @@ class SongpalMultiChannelEntity(Entity):
     def member(self) -> GroupMember:
         """Return the speaker this entity belongs to.
 
-        Falls back to the last known speaker while the media player is being
+        Falls back to the last known speaker while the entry is being
         unloaded, so state writes during teardown do not fail.
         """
-        if (member := self._manager.get_member(self._media_player_id)) is not None:
+        if (member := self._manager.get_entry_member(self._entry_id)) is not None:
             self._last_member = member
         return self._last_member
 
     @property
     @override
     def available(self) -> bool:
-        """Return whether the speaker's MultiChannel service is reachable."""
-        member = self._manager.get_member(self._media_player_id)
-        return member is not None and member.mc is not None
+        """Return whether the speaker, or the setup leader acting for it, is reachable."""
+        member = self._manager.get_entry_member(self._entry_id)
+        return member is not None and self._manager.mc_usable(member)
 
     @override
     async def async_added_to_hass(self) -> None:

@@ -7,11 +7,14 @@ from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
+from songpal import SongpalException
 
 from homeassistant.components import media_player
 from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.components.songpal.const import (
     CONF_ENDPOINT,
+    CONF_MC_ACTIONS,
+    CONF_MC_CAPABILITY,
     CONF_UDN,
     CONF_UPNP_LOCATION,
     DOMAIN,
@@ -20,6 +23,7 @@ from homeassistant.components.songpal.const import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import _create_mocked_device
@@ -47,6 +51,8 @@ class FakeNetwork:
         # MultiChannel: A is a soundbar, B and C can be rears or a stereo pair.
         self.mc = {_bare(u): self._mc_idle() for u in UDN.values()}
         self.stereo_needs_empty_right = False
+        # Speakers off the home network (a stereo partner while paired).
+        self.offline: set[str] = set()
 
     @staticmethod
     def _mc_idle():
@@ -64,6 +70,8 @@ class FakeNetwork:
 
         class MultiChannel:
             async def connect(self):
+                if eid in net.offline:
+                    raise OSError("no route to host")
                 return True
 
             def has_action(self, action):
@@ -126,6 +134,8 @@ class FakeNetwork:
 
         class Control:
             async def connect(self):
+                if eid in net.offline:
+                    raise OSError("no route to host")
                 return True
 
             async def state(self):
@@ -674,3 +684,78 @@ async def test_stereo_partner_select_on_partner(
     assert _state(hass, ROLE_B) == "none"
     # The master keeps its own choice for the next pairing.
     assert _state(hass, "select.speaker_c_stereo_partner") == "Speaker B"
+
+
+async def test_media_player_entity_id_change(
+    hass: HomeAssistant, network: FakeNetwork, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Renaming the media player's entity id does not duplicate the controls."""
+    registry = er.async_get(hass)
+    registry.async_update_entity(B, new_entity_id="media_player.den_speaker")
+    await hass.async_block_till_done()
+    assert "does not generate unique IDs" not in caplog.text
+    assert _state(hass, ROLE_B) == "none"
+    assert _state(hass, "switch.speaker_b_stereo_pair") == "off"
+    # Grouping follows the new entity id.
+    await _join(hass, C, ["media_player.den_speaker"])
+    assert _members(hass, C) == [C, "media_player.den_speaker"]
+
+
+@pytest.mark.parametrize("saved_capabilities", [True, False])
+async def test_offline_partner_uses_master(
+    hass: HomeAssistant, network: FakeNetwork, saved_capabilities: bool
+) -> None:
+    """A partner that is offline at startup still gets working controls."""
+    from datetime import timedelta  # noqa: PLC0415
+
+    from pytest_homeassistant.common import async_fire_time_changed  # noqa: PLC0415
+
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_c_stereo_partner",
+        option="Speaker B",
+    )
+    await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+
+    # Restart B's entry while it is off the network, as when paired.
+    network.offline.add(B)
+    network.devices[B].get_supported_methods.side_effect = SongpalException("down")
+    entry_b = next(
+        e
+        for e in hass.config_entries.async_entries(DOMAIN)
+        if e.data[CONF_NAME] == "Speaker B"
+    )
+    if not saved_capabilities:
+        # Paired before this version saved capabilities: inferred instead.
+        hass.config_entries.async_update_entry(
+            entry_b,
+            data={
+                k: v
+                for k, v in entry_b.data.items()
+                if k not in (CONF_MC_CAPABILITY, CONF_MC_ACTIONS)
+            },
+        )
+    await hass.config_entries.async_reload(entry_b.entry_id)
+    await hass.async_block_till_done()
+    # The next periodic refresh reads the master's pair state.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert _state(hass, B) == "unavailable"
+    assert _state(hass, ROLE_B) == "stereo_left"
+    assert _state(hass, "switch.speaker_b_stereo_pair") == "on"
+    assert _state(hass, "select.speaker_b_stereo_partner") == "Speaker C"
+    assert _state(hass, "text.speaker_b_stereo_pair_name") == "Speaker C Stereo"
+    assert hass.states.get("button.speaker_b_identify").state == "unavailable"
+
+    # Its controls act through the master.
+    await _svc(hass, "button", "press", "button.speaker_b_swap_stereo_left_right")
+    assert network.calls[-1] == ("mc_change_lr", C, UDN[C], UDN[B])
+    await _svc(hass, "switch", "turn_off", "switch.speaker_b_stereo_pair")
+    assert network.calls[-1] == ("mc_abort", C)
+    # Unpaired and still offline: nothing acts for it any more.
+    assert _state(hass, ROLE_B) == "unavailable"
