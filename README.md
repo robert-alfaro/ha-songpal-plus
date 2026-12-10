@@ -1,13 +1,30 @@
-# Sony Songpal with speaker grouping (custom integration)
+# Sony Songpal + (custom integration)
 
-A copy of Home Assistant's built-in `songpal` integration (from core 2026.12.1).
-Because it uses the same domain, it **replaces** the built-in one. It adds Sony
-multiroom grouping through the standard `media_player.join` / `media_player.unjoin`
-actions.
+Home Assistant's built-in `songpal` integration (core 2026.12.1), extended
+with **speaker grouping**:
 
-It is based on the ideas in the closed PR home-assistant/core#66911, reworked to
-follow the review there: no extra config fields, standard join/unjoin instead of
-custom actions, and a group manager that works by entity id.
+* **Multiroom** through the standard `media_player.join` / `media_player.unjoin`
+  actions.
+* **Stereo pairs** (e.g. two SRS-ZR5) and **surround** (a soundbar with
+  wireless rears, e.g. HT-NT5 + SRS-ZR5), each with its own group device for
+  swapping sides, naming, unpairing, rear tests, distances and levels.
+
+It also fills in what the built-in integration leaves out. That one only
+exposes the media player and its sound mode, even though the speakers'
+settings service offers much more. Here:
+
+* **Speaker settings** (night mode, subwoofer level, ClearAudio+, HDMI
+  control, ...) each get an entity, discovered from the speaker itself, so
+  every model gets the settings it actually has.
+* **Discovery**: speakers are found by SSDP in the config flow. Their grouping
+  capabilities and settings are discovered at runtime and saved, so their
+  entities stay in place while a speaker is offline or paired.
+
+Because it uses the same domain, it **replaces** the built-in integration.
+Grouping is based on the ideas in the closed PR home-assistant/core#66911,
+reworked to follow the review there: no extra config fields, standard
+join/unjoin instead of custom actions, and a group manager that works by
+entity id.
 
 ## Install
 
@@ -44,8 +61,9 @@ data:
 
 Multiroom (`join`) only carries network audio. Surround and stereo pairs use a
 second, undocumented UPnP service, `urn:schemas-sony-com:service:MultiChannel:1`,
-the one the Sony app uses. These controls are entities on each speaker's own
-device page. They appear once the speaker's capabilities have been read.
+the one the Sony app uses. Setting a group up is done on the speakers; the
+running group is controlled from its group device (see below). The entities
+appear once the speaker's capabilities have been read.
 
 On a soundbar (e.g. HT-NT5):
 
@@ -53,20 +71,13 @@ On a soundbar (e.g. HT-NT5):
 |---|---|
 | Select **Surround rear left** / **Surround rear right** | Pick the rear speakers |
 | Switch **Surround** | Start/stop surround with the chosen rears (one rear = single-rear surround) |
-| Text **Surround name** | The surround setup's name; works like **Stereo pair name** |
-| Buttons **Test rear left** / **Test rear right** | Play the soundbar's test sound on a rear (only while surround is on) |
-| Numbers **Rear left distance** / **Rear right distance** | Each rear's distance from your seat, in metres (0-10 m), as in the Sony app (`X_SetOffsetTimeByDistance`, cm; the other channels are kept) |
-| Numbers **Rear left level** / **Rear right level** | Each rear's level, -10 to +10 dB in 0.5 dB steps, as in the Sony app (`X_SetOffsetLevel`, 0.1 dB; the other channels are kept) |
-| Button **Swap rear left/right** | Swap the rears (`X_ChangeLR`; only while surround is on) |
 
 On a speaker that can pair (e.g. SRS-ZR5):
 
 | Entity | What it does |
 |---|---|
 | Select **Stereo partner** | Pick the speaker to pair with; it plays left when this speaker leads. While paired, both speakers show each other. Choosing another speaker re-pairs with this one leading; None unpairs |
-| Switch **Stereo pair** | Pair: this speaker is right and leads; the partner is left |
-| Button **Swap stereo left/right** | Swap sides (only while paired; works from either speaker) |
-| Text **Stereo pair name** | The pair's name (as in the Sony app). Used when the pair starts; renames it on the speaker if it is on. Empty = default |
+| Switch **Stereo pair** | Pair: this speaker is right and leads; the partner is left. Turning it off on either speaker unpairs |
 | Button **Identify** | Before pairing: the speaker announces the side it is chosen for ("left"/"right"), or beeps. Unavailable while paired: speakers refuse it then |
 
 Every speaker with the service also gets a **Speaker role** sensor: none,
@@ -77,11 +88,9 @@ The choices are saved in the config entry's options.
 While a pair or surround setup is on, the partner/rears leave the home network
 (the leader talks to them directly), so their media players are unavailable.
 Their other entities stay available, filled in from the leader: role,
-partner, pair name, and the Swap / Stereo pair controls (sent to the
-leader). The speakers' capabilities are saved on the config entry, so this
+partner and the Stereo pair switch (sent to the leader). The speakers' capabilities are saved on the config entry, so this
 also works when Home Assistant starts while they are paired.
-While paired, the partner's (or rear's) device shows "Connected via" the
-leader's device. If Home Assistant starts while a speaker is unreachable, its
+If Home Assistant starts while a speaker is unreachable, its
 media player is still added (unavailable) and reconnects in the background,
 instead of the setup being retried; this needs it to have been set up once. The
 leader keeps its inputs, so HDMI on the leader plays on both speakers. When a
@@ -98,10 +107,19 @@ Once a stereo partner or surround rears are chosen, the leading speaker gets
 a group device (e.g. "SRS-ZR5 4C9A87 Stereo", "HT-NT5 Surround"), named
 after the pair / surround name. It holds the group's controls:
 
-| Group device | Entities |
-|---|---|
-| Stereo pair | Swap left/right, Unpair, Name |
-| Surround | Swap rear left/right, Separate, Name, Test rear left/right, rear distances and levels |
+| Group device | Entity | What it does |
+|---|---|---|
+| Stereo pair | Button **Swap left/right** | Swap sides (`X_ChangeLR`; only while paired) |
+| | Button **Unpair** | End the pair |
+| | Text **Name** | The pair's name (as in the Sony app). Used when the pair starts; renames it on the speaker if it is on. Empty = default |
+| Surround | Button **Swap rear left/right** | Swap the rears (`X_ChangeLR`; only while surround is on) |
+| | Button **Separate** | End surround |
+| | Text **Name** | The surround setup's name; works like the pair's |
+| | Buttons **Test rear left** / **Test rear right** | Play the soundbar's test sound on a rear (only while surround is on) |
+| | Numbers **Rear left/right distance** | Each rear's distance from your seat, in metres (0-10 m), as in the Sony app (`X_SetOffsetTimeByDistance`, cm; the other channels are kept) |
+| | Numbers **Rear left/right level** | Each rear's level, -10 to +10 dB in 0.5 dB steps, as in the Sony app (`X_SetOffsetLevel`, 0.1 dB; the other channels are kept) |
+
+The device is named after the pair / surround name, and renamed with it.
 
 While the setup is on, the speakers show as "Connected via" the group device.
 Starting a setup, and choosing partner / rears, stays on the speakers;
