@@ -11,6 +11,11 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
 from .group import GroupMember, SongpalGroupManager
 from .multichannel import OFFSET_DISTANCE, OFFSET_LEVEL, OFFSETS
+from .setting_entity import (
+    NUMBER_TYPES,
+    SongpalSettingNumber,
+    async_setup_settings_platform,
+)
 
 REARS = (("left", "SL"), ("right", "SR"))
 
@@ -38,6 +43,10 @@ async def async_setup_entry(
         return entities
 
     async_setup_multichannel_platform(hass, entry, async_add_entities, _factory)
+    # The speaker's own settings.
+    async_setup_settings_platform(
+        hass, entry, async_add_entities, NUMBER_TYPES, SongpalSettingNumber
+    )
 
 
 class _OffsetNumber(SongpalMultiChannelEntity, NumberEntity):

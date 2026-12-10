@@ -15,6 +15,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import CONF_ENDPOINT, DOMAIN
 from .group import async_get_group_manager
 from .services import async_setup_services
+from .settings import async_remove_settings
 
 SONGPAL_CONFIG_SCHEMA = probatio.Schema(
     {
@@ -123,3 +124,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Unload songpal media player."""
     await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
     async_get_group_manager(hass).async_unregister_entry(entry.entry_id)
+    async_remove_settings(hass, entry)

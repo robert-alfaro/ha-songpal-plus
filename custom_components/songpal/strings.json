@@ -73,6 +73,9 @@
           "stereo_left": "Stereo left",
           "stereo_right": "Stereo right"
         }
+      },
+      "ip_address": {
+        "name": "IP address"
       }
     },
     "switch": {

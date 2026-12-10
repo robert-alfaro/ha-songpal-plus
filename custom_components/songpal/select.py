@@ -11,6 +11,11 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import CONF_STEREO_PARTNER, CONF_SURROUND_LEFT, CONF_SURROUND_RIGHT
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
 from .group import GroupMember, SongpalGroupManager
+from .setting_entity import (
+    ENUM_TYPES,
+    SongpalSettingSelect,
+    async_setup_settings_platform,
+)
 
 NO_SPEAKER = "None"
 
@@ -38,6 +43,10 @@ async def async_setup_entry(
         return entities
 
     async_setup_multichannel_platform(hass, entry, async_add_entities, _factory)
+    # The speaker's own settings.
+    async_setup_settings_platform(
+        hass, entry, async_add_entities, ENUM_TYPES, SongpalSettingSelect
+    )
 
 
 class _SpeakerSelect(SongpalMultiChannelEntity, SelectEntity):

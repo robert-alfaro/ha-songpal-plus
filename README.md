@@ -92,6 +92,28 @@ multiroom group (no `X_Invite` needed). The master reports only its partner,
 leaving its own side empty in `X_GetState`. `X_PlayReactionSound` fails
 (UPnP 810) on a paired master for LEFT, RIGHT and TONE alike.
 
+## Speaker settings
+
+Each speaker describes its own settings (like the Sony app's menus), and an
+entity is created for each, named as the speaker names it:
+
+| Setting type | Entity |
+|---|---|
+| On/off (e.g. Night, ClearAudio+, Auto Standby) | Switch |
+| Choice (e.g. Voice, Dual Mono, Control for HDMI, Bluetooth Codec) | Select |
+| Range (e.g. Subwoofer Volume, A/V Sync, equalizer bands) | Number |
+
+Sound settings show as controls; system settings (standby, auto update, HDMI
+control) as configuration. A setting the speaker marks unavailable (for the
+current input or mode) is unavailable in Home Assistant too. Changes made in
+the Sony app or with the remote show up right away. Skipped: Sound Field (the
+media player's sound mode), repeat/shuffle, Google Cast data sharing, device
+name and time zone.
+
+The settings found are saved on the config entry, so their entities exist
+(unavailable) while the speaker is offline. A diagnostic **IP address**
+sensor shows the configured address.
+
 Debug logging:
 
 ```yaml

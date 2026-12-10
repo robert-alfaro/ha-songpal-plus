@@ -53,6 +53,23 @@ def async_setup_multichannel_platform(
     _async_add(entry.entry_id)
 
 
+def media_player_unique_id(hass: HomeAssistant, entry_id: str) -> str | None:
+    """Return the unique id of an entry's media player (its MAC address).
+
+    The device's identifier is this id. Read from the entity registry, so it
+    is known while the speaker is offline.
+    """
+    registry = er.async_get(hass)
+    return next(
+        (
+            reg.unique_id
+            for reg in er.async_entries_for_config_entry(registry, entry_id)
+            if reg.domain == "media_player"
+        ),
+        None,
+    )
+
+
 class SongpalMultiChannelEntity(Entity):
     """An entity on a speaker's device, backed by the group manager."""
 
@@ -70,15 +87,7 @@ class SongpalMultiChannelEntity(Entity):
         # Share the media player's device, whose identifier is the media
         # player's unique id (the MAC address). Found through the registry,
         # so it works while the speaker is offline.
-        registry = er.async_get(manager.hass)
-        mp_unique_id = next(
-            (
-                reg.unique_id
-                for reg in er.async_entries_for_config_entry(registry, self._entry_id)
-                if reg.domain == "media_player"
-            ),
-            None,
-        )
+        mp_unique_id = media_player_unique_id(manager.hass, self._entry_id)
         if mp_unique_id:
             self._attr_unique_id = f"{mp_unique_id}_{key}"
             self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mp_unique_id)})

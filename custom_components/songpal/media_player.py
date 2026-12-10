@@ -35,6 +35,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_ENDPOINT, DOMAIN, ERROR_REQUEST_RETRY, SIGNAL_GROUP_UPDATED
 from .group import async_get_group_manager
+from .settings import SongpalSettings, async_get_settings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +120,8 @@ class SongpalEntity(MediaPlayerEntity):
         self._state = False
         self._attr_available = False
         self._initialized = False
+        # The speaker's own settings (night mode, ...), fed from here.
+        self._settings: SongpalSettings | None = None
 
         self._volume_control = None
         self._volume_min = 0
@@ -136,8 +139,24 @@ class SongpalEntity(MediaPlayerEntity):
     @override
     async def async_added_to_hass(self) -> None:
         """Run when entity is added to hass."""
+        entry = self.platform.config_entry
+        assert entry is not None
+        self._settings = async_get_settings(self.hass, entry)
+        self.async_on_remove(self._settings.async_disconnected)
+        self._async_sync_settings()
         await self.async_activate_websocket()
         await self._async_setup_grouping()
+
+    @callback
+    def _async_sync_settings(self) -> None:
+        """Tell the settings store whether the speaker is reachable."""
+        if self._settings is None:
+            return
+        if self._attr_available:
+            if not self._settings.connected:
+                self._settings.async_connected(self._dev)
+        else:
+            self._settings.async_disconnected()
 
     async def _async_setup_grouping(self) -> None:
         """Register with the group manager and follow group changes."""
@@ -233,6 +252,10 @@ class SongpalEntity(MediaPlayerEntity):
         async def _setting_changed(setting: SettingChange):
             _LOGGER.debug("Setting changed: %s", setting)
 
+            if self._settings is not None:
+                self._settings.async_setting_changed(
+                    setting.target, setting.currentValue
+                )
             if setting.target == "soundField":
                 self._active_sound_mode = setting.currentValue
                 _LOGGER.debug("New active sound mode: %s", self._active_sound_mode)
@@ -253,6 +276,7 @@ class SongpalEntity(MediaPlayerEntity):
             )
             _LOGGER.debug("Disconnected: %s", connect.exception)
             self._attr_available = False
+            self._async_sync_settings()
             self.async_write_ha_state()
             await self._async_reconnect()
 
@@ -417,6 +441,7 @@ class SongpalEntity(MediaPlayerEntity):
         except SongpalException as ex:
             _LOGGER.error("Unable to update: %s", ex)
             self._attr_available = False
+        self._async_sync_settings()
 
     @override
     async def async_select_source(self, source: str) -> None:
