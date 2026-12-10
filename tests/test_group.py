@@ -20,10 +20,12 @@ from homeassistant.components.songpal.const import (
     DOMAIN,
     SIGNAL_GROUP_UPDATED,
 )
+from homeassistant.components.songpal.group import async_get_group_manager
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import _create_mocked_device
@@ -335,6 +337,11 @@ async def test_external_group_change(hass: HomeAssistant, network: FakeNetwork) 
 
 # ----------------------------------------------------------------------
 # Surround / stereo
+
+
+def _device(hass, entity_id):
+    reg = er.async_get(hass).async_get(entity_id)
+    return dr.async_get(hass).async_get(reg.device_id)
 
 
 def _state(hass, entity_id):
@@ -706,11 +713,6 @@ async def test_offline_partner_uses_master(
     hass: HomeAssistant, network: FakeNetwork, saved_capabilities: bool
 ) -> None:
     """A partner that is offline at startup still gets working controls."""
-    from datetime import timedelta  # noqa: PLC0415
-
-    from pytest_homeassistant.common import async_fire_time_changed  # noqa: PLC0415
-
-    from homeassistant.util import dt as dt_util  # noqa: PLC0415
 
     await _svc(
         hass,
@@ -742,11 +744,15 @@ async def test_offline_partner_uses_master(
     await hass.config_entries.async_reload(entry_b.entry_id)
     await hass.async_block_till_done()
     # The next periodic refresh reads the master's pair state.
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await _refresh(hass)
 
+    # Its media player is there (not retrying setup), unavailable.
     assert _state(hass, B) == "unavailable"
+    assert er.async_get(hass).async_get(B).config_entry_id == entry_b.entry_id
+    assert entry_b.state is ConfigEntryState.LOADED
     assert _state(hass, ROLE_B) == "stereo_left"
+    # Its device shows as connected via the master's.
+    assert _device(hass, B).via_device_id == _device(hass, C).id
     assert _state(hass, "switch.speaker_b_stereo_pair") == "on"
     assert _state(hass, "select.speaker_b_stereo_partner") == "Speaker C"
     assert _state(hass, "text.speaker_b_stereo_pair_name") == "Speaker C Stereo"
@@ -759,3 +765,21 @@ async def test_offline_partner_uses_master(
     assert network.calls[-1] == ("mc_abort", C)
     # Unpaired and still offline: nothing acts for it any more.
     assert _state(hass, ROLE_B) == "unavailable"
+    assert _device(hass, B).via_device_id is None
+
+    # Back on the network: the media player reconnects on a group refresh.
+    network.offline.discard(B)
+    network.devices[B].get_supported_methods.side_effect = None
+    await _refresh(hass)
+    assert _state(hass, B) == "on"
+    assert _state(hass, ROLE_B) == "none"
+
+
+async def _refresh(hass: HomeAssistant) -> None:
+    """Run a periodic group refresh.
+
+    Called directly: an offline media player's reconnect loop is a
+    background task that never ends, so the tests cannot wait for all.
+    """
+    await async_get_group_manager(hass)._async_refresh_all()
+    await hass.async_block_till_done()

@@ -77,7 +77,11 @@ While a pair or surround setup is on, the partner/rears leave the home network
 Their other entities stay available, filled in from the leader: role,
 partner, pair name, and the Swap / Stereo pair controls (sent to the
 leader). The speakers' capabilities are saved on the config entry, so this
-also works when Home Assistant starts while they are paired. The
+also works when Home Assistant starts while they are paired.
+While paired, the partner's (or rear's) device shows "Connected via" the
+leader's device. If Home Assistant starts while a speaker is unreachable, its
+media player is still added (unavailable) and reconnects in the background,
+instead of the setup being retried; this needs it to have been set up once. The
 leader keeps its inputs, so HDMI on the leader plays on both speakers. When a
 setup ends, the speakers are looked for again after 15 seconds.
 

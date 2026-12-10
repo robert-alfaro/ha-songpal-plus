@@ -18,6 +18,7 @@ from songpal import (
 from songpal.containers import Setting
 
 from homeassistant.components.media_player import (
+    DOMAIN as MEDIA_PLAYER_DOMAIN,
     MediaPlayerDeviceClass,
     MediaPlayerEntity,
     MediaPlayerEntityFeature,
@@ -27,7 +28,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import PlatformNotReady
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -56,9 +57,31 @@ async def async_setup_entry(
         ):  # set timeout to avoid blocking the setup process
             await device.get_supported_methods()
     except (SongpalException, TimeoutError) as ex:
-        _LOGGER.warning("[%s(%s)] Unable to connect", name, endpoint)
         _LOGGER.debug("Unable to get methods from songpal: %s", ex)
-        raise PlatformNotReady from ex
+        # Set up before: add it unavailable and keep reconnecting (a stereo
+        # partner or surround rear is offline while in a setup). Never set
+        # up: its unique id (MAC address) is unknown, so retry setup.
+        registry = er.async_get(hass)
+        known = next(
+            (
+                reg.unique_id
+                for reg in er.async_entries_for_config_entry(
+                    registry, config_entry.entry_id
+                )
+                if reg.domain == MEDIA_PLAYER_DOMAIN
+            ),
+            None,
+        )
+        if known is None:
+            _LOGGER.warning("[%s(%s)] Unable to connect", name, endpoint)
+            raise PlatformNotReady from ex
+        _LOGGER.info(
+            "[%s(%s)] Unable to connect; adding it unavailable and retrying",
+            name,
+            endpoint,
+        )
+        async_add_entities([SongpalEntity(name, device, offline_unique_id=known)])
+        return
 
     songpal_entity = SongpalEntity(name, device)
     async_add_entities([songpal_entity], True)
@@ -81,10 +104,15 @@ class SongpalEntity(MediaPlayerEntity):
     _attr_has_entity_name = True
     _attr_name = None
 
-    def __init__(self, name, device):
-        """Init."""
+    def __init__(self, name, device, offline_unique_id: str | None = None):
+        """Init.
+
+        offline_unique_id is given when the device could not be reached at
+        setup: the entity starts unavailable and reconnects in the background.
+        """
         self._name = name
         self._dev = device
+        self._offline_unique_id = offline_unique_id
         self._sysinfo = None
         self._model = None
 
@@ -226,35 +254,7 @@ class SongpalEntity(MediaPlayerEntity):
             _LOGGER.debug("Disconnected: %s", connect.exception)
             self._attr_available = False
             self.async_write_ha_state()
-
-            # Try to reconnect forever, a successful reconnect will initialize
-            # the websocket connection again.
-            delay = INITIAL_RETRY_DELAY
-            while not self._attr_available:
-                _LOGGER.debug("Trying to reconnect in %s seconds", delay)
-                self._reconnect_now.clear()
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(delay):
-                        await self._reconnect_now.wait()
-
-                try:
-                    await self._dev.get_supported_methods()
-                except SongpalException as ex:
-                    _LOGGER.debug("Failed to reconnect: %s", ex)
-                    delay = min(2 * delay, 300)
-                else:
-                    # We need to inform HA about the state in case we are coming
-                    # back from a disconnected state.
-                    await self.async_update_ha_state(force_refresh=True)
-
-            entry.async_create_background_task(
-                self.hass,
-                self._dev.listen_notifications(),
-                "songpal-listen-notifications",
-            )
-            _LOGGER.warning(
-                "[%s(%s)] Connection reestablished", self.name, self._dev.endpoint
-            )
+            await self._async_reconnect()
 
         self._dev.on_notification(VolumeChange, _volume_changed)
         self._dev.on_notification(ContentChange, _source_changed)
@@ -269,20 +269,69 @@ class SongpalEntity(MediaPlayerEntity):
             self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, handle_stop)
         )
 
+        if self._sysinfo is None:
+            # Not reachable at setup: connect in the background.
+            entry.async_create_background_task(
+                self.hass, self._async_reconnect(), "songpal-reconnect"
+            )
+        else:
+            entry.async_create_background_task(
+                self.hass,
+                self._dev.listen_notifications(),
+                "songpal-listen-notifications",
+            )
+
+    async def _async_reconnect(self) -> None:
+        """Try to reconnect until it works, then listen for notifications.
+
+        Woken early by group refreshes (every 30 seconds, and after a
+        surround/stereo setup ends), so a speaker that was offline in a
+        setup comes back soon after the setup ends.
+        """
+        entry = self.platform.config_entry
+        assert entry is not None
+        delay = INITIAL_RETRY_DELAY
+        while not self._attr_available:
+            _LOGGER.debug("Trying to reconnect in %s seconds", delay)
+            self._reconnect_now.clear()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(delay):
+                    await self._reconnect_now.wait()
+
+            try:
+                await self._dev.get_supported_methods()
+            except SongpalException as ex:
+                _LOGGER.debug("Failed to reconnect: %s", ex)
+                delay = min(2 * delay, 300)
+            else:
+                # We need to inform HA about the state in case we are coming
+                # back from a disconnected state.
+                await self.async_update_ha_state(force_refresh=True)
+
         entry.async_create_background_task(
-            self.hass, self._dev.listen_notifications(), "songpal-listen-notifications"
+            self.hass,
+            self._dev.listen_notifications(),
+            "songpal-listen-notifications",
+        )
+        _LOGGER.warning(
+            "[%s(%s)] Connection reestablished", self.name, self._dev.endpoint
         )
 
     @property
     @override
     def unique_id(self):
         """Return a unique ID."""
+        if self._sysinfo is None:
+            return self._offline_unique_id
         return self._sysinfo.macAddr or self._sysinfo.wirelessMacAddr
 
     @property
     @override
     def device_info(self) -> DeviceInfo:
         """Return the device info."""
+        if self._sysinfo is None:
+            # Offline at setup: the device exists already; just link to it.
+            return DeviceInfo(identifiers={(DOMAIN, self.unique_id)})
         connections = set()
         if self._sysinfo.macAddr:
             connections.add((dr.CONNECTION_NETWORK_MAC, self._sysinfo.macAddr))

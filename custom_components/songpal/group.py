@@ -25,6 +25,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service_info.ssdp import ATTR_UPNP_UDN
@@ -782,7 +783,45 @@ class SongpalGroupManager:
                     "Unable to refresh group state of %s: %r", member.label, result
                 )
         self._async_infer_capabilities()
+        self._async_link_devices()
         async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
+
+    @callback
+    def _async_link_devices(self) -> None:
+        """Show a stereo partner / surround rear as connected via its leader.
+
+        Sets the device's "Connected via" while the setup is on, and clears
+        it when the setup ends.
+        """
+        registry = dr.async_get(self.hass)
+        for member in self._members.values():
+            device = self._device(registry, member)
+            if device is None:
+                continue
+            owner = self.owner(member)
+            via = (
+                self._device(registry, owner)
+                if owner is not None and owner is not member
+                else None
+            )
+            via_id = via.id if via is not None else None
+            if device.via_device_id != via_id:
+                registry.async_update_device(device.id, via_device_id=via_id)
+
+    @staticmethod
+    def _device(
+        registry: dr.DeviceRegistry, member: GroupMember
+    ) -> dr.DeviceEntry | None:
+        return next(
+            (
+                device
+                for device in dr.async_entries_for_config_entry(
+                    registry, member.entry.entry_id
+                )
+                if any(domain == DOMAIN for domain, _ in device.identifiers)
+            ),
+            None,
+        )
 
     @callback
     def _async_infer_capabilities(self) -> None:
@@ -863,6 +902,11 @@ class SongpalGroupManager:
         """Make sure the UPnP location and UDN of a speaker are known."""
         if member.location is None or member.udn is None:
             await self._async_resolve_upnp(member)
+        if member.location is None:
+            # Not in the SSDP cache: try the saved one again (an offline
+            # stereo partner keeps its address when it comes back).
+            member.location = member.entry.data.get(CONF_UPNP_LOCATION)
+            member.udn = member.udn or member.entry.data.get(CONF_UDN)
         if member.location is None:
             # Not (yet) seen by SSDP; retried on the next refresh.
             return False
