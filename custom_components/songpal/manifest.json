@@ -22,7 +22,7 @@
     "songpal"
   ],
   "requirements": [
-    "python-songpal==0.16.2"
+    "python-songpal>=0.16.2"
   ],
   "ssdp": [
     {
