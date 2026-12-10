@@ -44,6 +44,9 @@ class SpeakerRole(StrEnum):
     STEREO_RIGHT = "stereo_right"
 
 
+STEREO_ROLES = {SpeakerRole.STEREO_LEFT, SpeakerRole.STEREO_RIGHT}
+
+
 class MultiChannelControl:
     """Thin async wrapper around the MultiChannel UPnP service."""
 

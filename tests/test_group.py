@@ -353,7 +353,7 @@ async def test_multichannel_entities(hass: HomeAssistant, network: FakeNetwork) 
         "button.speaker_a_test_rear_left",
         "button.speaker_a_test_rear_right",
         "button.speaker_a_swap_rear_left_right",
-        "select.speaker_b_stereo_partner_left",
+        "select.speaker_b_stereo_partner",
         "switch.speaker_b_stereo_pair",
         "button.speaker_b_identify",
         "button.speaker_b_swap_stereo_left_right",
@@ -436,8 +436,9 @@ async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
     for role in (ROLE_A, ROLE_B, ROLE_C):
         assert _state(hass, role) == "none"
 
-    with pytest.raises(Exception, match="Turn on surround"):
-        await _svc(hass, "button", "press", "button.speaker_a_test_rear_left")
+    # Without surround, the test and swap buttons do not apply.
+    for button in ("test_rear_left", "test_rear_right", "swap_rear_left_right"):
+        assert _state(hass, f"button.speaker_a_{button}") == "unavailable"
 
 
 async def test_surround_reselect_while_active(
@@ -477,9 +478,13 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
         hass,
         "select",
         "select_option",
-        "select.speaker_c_stereo_partner_left",
+        "select.speaker_c_stereo_partner",
         option="Speaker B",
     )
+    # Not paired: swap does not apply; B shows no partner (C chose B).
+    assert _state(hass, "button.speaker_c_swap_stereo_left_right") == "unavailable"
+    assert _state(hass, "select.speaker_b_stereo_partner") == "None"
+
     # Before pairing, Identify announces the side each speaker will play.
     await _svc(hass, "button", "press", "button.speaker_c_identify")
     assert network.calls[-1] == ("reaction_sound", C, "RIGHT")
@@ -501,6 +506,9 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
 
     # Paired speakers refuse identify sounds (UPnP 810), even the master.
     assert _state(hass, "button.speaker_c_identify") == "unavailable"
+    # Both speakers show each other as partner.
+    assert _state(hass, "select.speaker_b_stereo_partner") == "Speaker C"
+    assert _state(hass, "select.speaker_c_stereo_partner") == "Speaker B"
 
     assert _state(hass, "button.speaker_b_identify") == "unavailable"
 
@@ -532,7 +540,7 @@ async def test_stereo_empty_right_fallback(
         hass,
         "select",
         "select_option",
-        "select.speaker_c_stereo_partner_left",
+        "select.speaker_c_stereo_partner",
         option="Speaker B",
     )
     await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
@@ -557,7 +565,7 @@ async def test_stereo_ends_multiroom_first(
         hass,
         "select",
         "select_option",
-        "select.speaker_c_stereo_partner_left",
+        "select.speaker_c_stereo_partner",
         option="Speaker B",
     )
     await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
@@ -609,7 +617,7 @@ async def test_setup_names(hass: HomeAssistant, network: FakeNetwork) -> None:
         hass,
         "select",
         "select_option",
-        "select.speaker_c_stereo_partner_left",
+        "select.speaker_c_stereo_partner",
         option="Speaker B",
     )
     await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
@@ -627,3 +635,42 @@ async def test_setup_names(hass: HomeAssistant, network: FakeNetwork) -> None:
     assert _state(hass, name_c) == "Den"
     await _svc(hass, "text", "set_value", name_c, value="")
     assert _state(hass, name_c) == "Speaker C Stereo"
+
+
+async def test_stereo_partner_select_on_partner(
+    hass: HomeAssistant, network: FakeNetwork
+) -> None:
+    """The partner's select shows the master; None there unpairs."""
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_c_stereo_partner",
+        option="Speaker B",
+    )
+    await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+    assert _state(hass, ROLE_C) == "stereo_right"
+
+    # Choosing the current partner again changes nothing.
+    n = len(network.calls)
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_b_stereo_partner",
+        option="Speaker C",
+    )
+    assert len(network.calls) == n
+
+    # None on the partner unpairs (on the master).
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_b_stereo_partner",
+        option="None",
+    )
+    assert network.calls[-1] == ("mc_abort", C)
+    assert _state(hass, ROLE_B) == "none"
+    # The master keeps its own choice for the next pairing.
+    assert _state(hass, "select.speaker_c_stereo_partner") == "Speaker B"

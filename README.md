@@ -54,16 +54,16 @@ On a soundbar (e.g. HT-NT5):
 | Select **Surround rear left** / **Surround rear right** | Pick the rear speakers |
 | Switch **Surround** | Start/stop surround with the chosen rears (one rear = single-rear surround) |
 | Text **Surround name** | The surround setup's name; works like **Stereo pair name** |
-| Buttons **Test rear left** / **Test rear right** | Play the soundbar's test sound on a rear |
-| Button **Swap rear left/right** | Swap the rears (`X_ChangeLR`) |
+| Buttons **Test rear left** / **Test rear right** | Play the soundbar's test sound on a rear (only while surround is on) |
+| Button **Swap rear left/right** | Swap the rears (`X_ChangeLR`; only while surround is on) |
 
 On a speaker that can pair (e.g. SRS-ZR5):
 
 | Entity | What it does |
 |---|---|
-| Select **Stereo partner (left)** | Pick the speaker that plays left |
+| Select **Stereo partner** | Pick the speaker to pair with; it plays left when this speaker leads. While paired, both speakers show each other. Choosing another speaker re-pairs with this one leading; None unpairs |
 | Switch **Stereo pair** | Pair: this speaker is right and leads; the partner is left |
-| Button **Swap stereo left/right** | Swap sides |
+| Button **Swap stereo left/right** | Swap sides (only while paired; works from either speaker) |
 | Text **Stereo pair name** | The pair's name (as in the Sony app). Used when the pair starts; renames it on the speaker if it is on. Empty = default |
 | Button **Identify** | Before pairing: the speaker announces the side it is chosen for ("left"/"right"), or beeps. Unavailable while paired: speakers refuse it then |
 

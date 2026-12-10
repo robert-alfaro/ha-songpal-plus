@@ -94,9 +94,17 @@ class SurroundRearSelect(_SpeakerSelect):
 
 
 class StereoPartnerSelect(_SpeakerSelect):
-    """Choose the speaker that plays left when this one is the stereo master."""
+    """Choose the stereo partner; it plays left when this speaker leads.
+
+    While paired, it shows the other speaker on both speakers. Choosing
+    another speaker re-pairs with this one leading; None unpairs.
+    """
 
     _option = CONF_STEREO_PARTNER
 
     def _candidates(self) -> list[GroupMember]:
         return self._manager.stereo_candidates(self.member)
+
+    def _current(self) -> GroupMember | None:
+        # While paired, both speakers show each other.
+        return self._manager.stereo_partner(self.member)

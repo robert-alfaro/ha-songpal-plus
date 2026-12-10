@@ -49,6 +49,7 @@ from .multichannel import (
     GROUP_TYPE_STEREO,
     GROUP_TYPE_SURROUND_DOUBLE,
     GROUP_TYPE_SURROUND_SINGLE,
+    STEREO_ROLES,
     MultiChannelControl,
     SpeakerRole,
 )
@@ -407,6 +408,14 @@ class SongpalGroupManager:
         """Return the speaker chosen for a surround/stereo slot."""
         return self._by_udn(member.entry.options.get(option))
 
+    def stereo_partner(self, member: GroupMember) -> GroupMember | None:
+        """Return the other speaker of the active pair, else the chosen one."""
+        if self.role(member) in STEREO_ROLES and (owner := self.owner(member)):
+            if owner is not member:
+                return owner
+            return self._by_udn(owner.mc_left or owner.mc_right)
+        return self.selected(member, CONF_STEREO_PARTNER)
+
     def current_rear(self, leader: GroupMember, option: str) -> GroupMember | None:
         """Return the active rear for a slot, or the chosen one when inactive."""
         if self.role(leader) is SpeakerRole.SURROUND_LEADER:
@@ -423,7 +432,10 @@ class SongpalGroupManager:
             options={**member.entry.options, option: choice.udn if choice else None},
         )
         if option == CONF_STEREO_PARTNER:
-            if self.role(member) is SpeakerRole.STEREO_RIGHT:
+            paired = self.role(member) in STEREO_ROLES
+            if paired and choice is not self.stereo_partner(member):
+                # Unpair; with a new choice, pair again with this speaker
+                # leading (also when it was the partner until now).
                 await self.async_set_stereo(member, False)
                 if choice is not None:
                     await self.async_set_stereo(member, True)
@@ -567,7 +579,7 @@ class SongpalGroupManager:
         """Return the leader of the active setup of this kind, if any."""
         role = self.role(member)
         if option == CONF_STEREO_NAME:
-            if role not in (SpeakerRole.STEREO_LEFT, SpeakerRole.STEREO_RIGHT):
+            if role not in STEREO_ROLES:
                 return None
         elif role is not SpeakerRole.SURROUND_LEADER:
             return None

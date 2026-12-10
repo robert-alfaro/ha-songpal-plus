@@ -11,9 +11,23 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
 from .group import GroupMember, SongpalGroupManager
-from .multichannel import SpeakerRole
+from .multichannel import STEREO_ROLES, SpeakerRole
 
 type Press = Callable[[SongpalGroupManager, GroupMember], Awaitable[None]]
+type Check = Callable[[SongpalGroupManager, GroupMember], bool]
+
+
+def _in_surround(manager: SongpalGroupManager, member: GroupMember) -> bool:
+    return manager.role(member) is SpeakerRole.SURROUND_LEADER
+
+
+def _in_stereo(manager: SongpalGroupManager, member: GroupMember) -> bool:
+    return manager.role(member) in STEREO_ROLES
+
+
+def _not_in_setup(manager: SongpalGroupManager, member: GroupMember) -> bool:
+    # Speakers refuse identify sounds while in a setup (UPnP 810).
+    return manager.role(member) is SpeakerRole.NONE
 
 
 async def async_setup_entry(
@@ -32,21 +46,32 @@ async def async_setup_entry(
                     member,
                     "test_rear_left",
                     lambda m, s: m.async_play_rear_sound(s, "LEFT"),
+                    _in_surround,
                 ),
                 SongpalButton(
                     manager,
                     member,
                     "test_rear_right",
                     lambda m, s: m.async_play_rear_sound(s, "RIGHT"),
+                    _in_surround,
                 ),
                 SongpalButton(
-                    manager, member, "swap_surround", lambda m, s: m.async_swap(s)
+                    manager,
+                    member,
+                    "swap_surround",
+                    lambda m, s: m.async_swap(s),
+                    _in_surround,
                 ),
             ]
         if member.can_stereo:
             entities.append(
+                # Works from either speaker: it is sent to the pair's master.
                 SongpalButton(
-                    manager, member, "swap_stereo", lambda m, s: m.async_swap(s)
+                    manager,
+                    member,
+                    "swap_stereo",
+                    lambda m, s: m.async_swap(s),
+                    _in_stereo,
                 )
             )
         if member.mc is not None and member.mc.has_action("X_PlayReactionSound"):
@@ -56,7 +81,7 @@ async def async_setup_entry(
                     member,
                     "identify",
                     lambda m, s: m.async_identify(s),
-                    unpaired_only=True,
+                    _not_in_setup,
                 )
             )
         return entities
@@ -75,26 +100,18 @@ class SongpalButton(SongpalMultiChannelEntity, ButtonEntity):
         member: GroupMember,
         key: str,
         press: Press,
-        unpaired_only: bool = False,
+        available_when: Check,
     ) -> None:
         """Initialize."""
         super().__init__(manager, member, key)
         self._press = press
-        self._unpaired_only = unpaired_only
+        self._available_when = available_when
 
     @property
     @override
     def available(self) -> bool:
-        """Return False where the speaker would refuse the action.
-
-        No speaker plays identify sounds while in a setup. Swap needs no such
-        check: it is sent to the setup's leader, even from a partner.
-        """
-        if not super().available:
-            return False
-        if self._unpaired_only:
-            return self._manager.role(self.member) is SpeakerRole.NONE
-        return True
+        """Return whether the action applies in the speaker's current setup."""
+        return super().available and self._available_when(self._manager, self.member)
 
     @override
     async def async_press(self) -> None:

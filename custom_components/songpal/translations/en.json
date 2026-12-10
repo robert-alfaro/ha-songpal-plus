@@ -39,7 +39,7 @@
     },
     "select": {
       "stereo_partner": {
-        "name": "Stereo partner (left)"
+        "name": "Stereo partner"
       },
       "surround_rear_left": {
         "name": "Surround rear left"
