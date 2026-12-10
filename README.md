@@ -63,7 +63,7 @@ On a speaker that can pair (e.g. SRS-ZR5):
 | Select **Stereo partner (left)** | Pick the speaker that plays left |
 | Switch **Stereo pair** | Pair: this speaker is right and leads; the partner is left |
 | Button **Swap stereo left/right** | Swap sides |
-| Button **Identify** | The speaker announces its side ("left"/"right"), or beeps if it has none |
+| Button **Identify** | Before pairing: the speaker announces the side it is chosen for ("left"/"right"), or beeps. Unavailable while paired: speakers refuse it then |
 
 Every speaker with the service also gets a **Speaker role** sensor: none,
 surround leader, surround rear left/right, or stereo left/right. Changing a
@@ -78,7 +78,8 @@ setup ends, the speakers are looked for again after 15 seconds.
 
 Confirmed on an SRS-ZR5 pair: `X_Start` works once the speakers are out of any
 multiroom group (no `X_Invite` needed). The master reports only its partner,
-leaving its own side empty in `X_GetState`.
+leaving its own side empty in `X_GetState`. `X_PlayReactionSound` fails
+(UPnP 810) on a paired master for LEFT, RIGHT and TONE alike.
 
 Debug logging:
 

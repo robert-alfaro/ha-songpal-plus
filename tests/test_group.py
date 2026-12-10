@@ -424,8 +424,9 @@ async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
     await _svc(hass, "switch", "turn_off", "switch.speaker_a_surround")
     assert network.calls[-1] == ("mc_abort", A)
 
+    # Unpaired, a rear announces the side it is chosen for (now right).
     await _svc(hass, "button", "press", "button.speaker_b_identify")
-    assert network.calls[-1] == ("reaction_sound", B, "TONE")
+    assert network.calls[-1] == ("reaction_sound", B, "RIGHT")
     for role in (ROLE_A, ROLE_B, ROLE_C):
         assert _state(hass, role) == "none"
 
@@ -473,6 +474,12 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
         "select.speaker_c_stereo_partner_left",
         option="Speaker B",
     )
+    # Before pairing, Identify announces the side each speaker will play.
+    await _svc(hass, "button", "press", "button.speaker_c_identify")
+    assert network.calls[-1] == ("reaction_sound", C, "RIGHT")
+    await _svc(hass, "button", "press", "button.speaker_b_identify")
+    assert network.calls[-1] == ("reaction_sound", B, "LEFT")
+
     await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
     assert network.calls[-1] == (
         "mc_start",
@@ -486,8 +493,8 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
     assert _state(hass, ROLE_C) == "stereo_right"
     assert _state(hass, "switch.speaker_b_stereo_pair") == "on"
 
-    await _svc(hass, "button", "press", "button.speaker_c_identify")
-    assert network.calls[-1] == ("reaction_sound", C, "RIGHT")
+    # Paired speakers refuse identify sounds (UPnP 810), even the master.
+    assert _state(hass, "button.speaker_c_identify") == "unavailable"
 
     # The partner is offline while paired: its own buttons are unavailable.
     assert _state(hass, "button.speaker_b_identify") == "unavailable"

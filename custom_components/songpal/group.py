@@ -47,8 +47,6 @@ from .multichannel import (
     GROUP_TYPE_STEREO,
     GROUP_TYPE_SURROUND_DOUBLE,
     GROUP_TYPE_SURROUND_SINGLE,
-    LEFT_ROLES,
-    RIGHT_ROLES,
     MultiChannelControl,
     SpeakerRole,
 )
@@ -549,6 +547,17 @@ class SongpalGroupManager:
             right = right or owner.udn or ""
         async with owner.lock:
             await self._call(self._mc(owner).change_lr(right, left))
+        if owner.mc_type != GROUP_TYPE_STEREO:
+            # Keep the saved rears in step, so the next start uses the swap.
+            options = owner.entry.options
+            self.hass.config_entries.async_update_entry(
+                owner.entry,
+                options={
+                    **options,
+                    CONF_SURROUND_LEFT: options.get(CONF_SURROUND_RIGHT),
+                    CONF_SURROUND_RIGHT: options.get(CONF_SURROUND_LEFT),
+                },
+            )
         await self._async_settle()
 
     async def async_play_rear_sound(self, leader: GroupMember, speaker: str) -> None:
@@ -558,15 +567,35 @@ class SongpalGroupManager:
         await self._call(self._mc(leader).play_rear_sound(speaker))
 
     async def async_identify(self, member: GroupMember) -> None:
-        """Have the speaker announce its side ("left"/"right"), or beep."""
+        """Have the speaker announce its planned side ("left"/"right"), or beep.
+
+        Speakers refuse this (UPnP 810) while a setup is on, so it is meant
+        for checking the choices before pairing.
+        """
         mc = self._mc(member)
         if not mc.has_action("X_PlayReactionSound"):
             raise ServiceValidationError(f"{member.name} cannot play an identify sound")
-        role = self.role(member)
-        sound = (
-            "LEFT" if role in LEFT_ROLES else "RIGHT" if role in RIGHT_ROLES else "TONE"
-        )
-        await self._call(mc.play_reaction_sound(sound))
+        if self.role(member) is not SpeakerRole.NONE:
+            raise ServiceValidationError(
+                f"{member.name} cannot identify itself while paired; "
+                "turn the pair or surround off first"
+            )
+        await self._call(mc.play_reaction_sound(self.planned_side(member)))
+
+    def planned_side(self, member: GroupMember) -> str:
+        """Return LEFT/RIGHT for the side this speaker is chosen for, else TONE."""
+        if self.selected(member, CONF_STEREO_PARTNER) is not None:
+            return "RIGHT"  # It leads its stereo pair and plays right.
+        for other in self._members.values():
+            if other is member:
+                continue
+            if self.selected(other, CONF_STEREO_PARTNER) is member:
+                return "LEFT"
+            if self.selected(other, CONF_SURROUND_LEFT) is member:
+                return "LEFT"
+            if self.selected(other, CONF_SURROUND_RIGHT) is member:
+                return "RIGHT"
+        return "TONE"
 
     @staticmethod
     def _mc(member: GroupMember) -> MultiChannelControl:
