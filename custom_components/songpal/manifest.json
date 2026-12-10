@@ -1,6 +1,9 @@
 {
   "domain": "songpal",
   "name": "Sony Songpal (grouping)",
+  "after_dependencies": [
+    "ssdp"
+  ],
   "categories": [
     "media_entertainment.speakers_audio"
   ],

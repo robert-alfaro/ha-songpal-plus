@@ -15,7 +15,7 @@ from homeassistant.helpers.service_info.ssdp import (
     SsdpServiceInfo,
 )
 
-from .const import CONF_ENDPOINT, DOMAIN
+from .const import CONF_ENDPOINT, CONF_UDN, CONF_UPNP_LOCATION, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -23,13 +23,32 @@ _LOGGER = logging.getLogger(__name__)
 class SongpalConfig:
     """Device Configuration."""
 
-    def __init__(self, name: str, host: str | None, endpoint: str) -> None:
+    def __init__(
+        self,
+        name: str,
+        host: str | None,
+        endpoint: str,
+        upnp_location: str | None = None,
+        udn: str | None = None,
+    ) -> None:
         """Initialize Configuration."""
         self.name = name
         if TYPE_CHECKING:
             assert host is not None
         self.host = host
         self.endpoint = endpoint
+        # Used by the UPnP group service (join/unjoin). Only known from SSDP;
+        # for manually added devices it is looked up at runtime.
+        self.upnp_location = upnp_location
+        self.udn = udn
+
+    def as_entry_data(self) -> dict[str, str]:
+        """Return the config entry data."""
+        data = {CONF_NAME: self.name, CONF_ENDPOINT: self.endpoint}
+        if self.upnp_location and self.udn:
+            data[CONF_UPNP_LOCATION] = self.upnp_location
+            data[CONF_UDN] = self.udn
+        return data
 
 
 class SongpalConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -98,7 +117,7 @@ class SongpalConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_create_entry(
             title=self.conf.name,
-            data={CONF_NAME: self.conf.name, CONF_ENDPOINT: self.conf.endpoint},
+            data=self.conf.as_entry_data(),
         )
 
     @override
@@ -106,8 +125,16 @@ class SongpalConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: SsdpServiceInfo
     ) -> ConfigFlowResult:
         """Handle a discovered Songpal device."""
-        await self.async_set_unique_id(discovery_info.upnp[ATTR_UPNP_UDN])
-        self._abort_if_unique_id_configured()
+        udn = discovery_info.upnp[ATTR_UPNP_UDN]
+        await self.async_set_unique_id(udn)
+        # Keep the UPnP details of an existing entry current for grouping.
+        self._abort_if_unique_id_configured(
+            updates={
+                CONF_UPNP_LOCATION: discovery_info.ssdp_location,
+                CONF_UDN: udn,
+            },
+            reload_on_update=False,
+        )
 
         _LOGGER.debug("Discovered: %s", discovery_info)
 
@@ -133,7 +160,9 @@ class SongpalConfigFlow(ConfigFlow, domain=DOMAIN):
             "host": hostname,
         }
 
-        self.conf = SongpalConfig(friendly_name, hostname, endpoint)
+        self.conf = SongpalConfig(
+            friendly_name, hostname, endpoint, discovery_info.ssdp_location, udn
+        )
 
         return await self.async_step_init()
 

@@ -1,0 +1,50 @@
+# Sony Songpal with speaker grouping (custom integration)
+
+A copy of Home Assistant's built-in `songpal` integration (from core 2026.12.1).
+Because it uses the same domain, it **replaces** the built-in one. It adds Sony
+multiroom grouping through the standard `media_player.join` / `media_player.unjoin`
+actions.
+
+It is based on the ideas in the closed PR home-assistant/core#66911, reworked to
+follow the review there: no extra config fields, standard join/unjoin instead of
+custom actions, and a group manager that works by entity id.
+
+## Install
+
+Copy `custom_components/songpal` into `<config>/custom_components/` and restart.
+Your existing Songpal config entries keep working. HA logs a warning that a
+custom integration overrides `songpal`; that is expected.
+
+## How grouping works
+
+* Grouping uses the UPnP service `urn:schemas-sony-com:service:Group:1`
+  (python-songpal `songpal.group.GroupControl`), not the ScalarWebAPI endpoint.
+* The UPnP description URL and device UDN come from SSDP. Devices found by SSDP
+  save them when discovered. For manually added devices they are looked up in
+  HA's SSDP cache by host and then saved to the config entry.
+* A speaker only shows the grouping feature once its group service is found.
+* `join` on speaker A with members [B, C] creates a group with A as master, or
+  adds B and C to the group A already leads.
+* `unjoin` on the master dissolves the group. `unjoin` on a member asks the
+  master to drop just that speaker (`X_Leave`); if the device refuses, the error
+  tells you to unjoin the master instead.
+* Group state is read every 30 s, so groups made in the Sony app also show up in
+  `group_members`.
+
+```yaml
+action: media_player.join
+target:
+  entity_id: media_player.living_room
+data:
+  group_members:
+    - media_player.kitchen
+```
+
+Debug logging:
+
+```yaml
+logger:
+  logs:
+    custom_components.songpal: debug
+    songpal: debug
+```

@@ -28,9 +28,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import PlatformNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_ENDPOINT, DOMAIN, ERROR_REQUEST_RETRY
+from .const import CONF_ENDPOINT, DOMAIN, ERROR_REQUEST_RETRY, SIGNAL_GROUP_UPDATED
+from .group import async_get_group_manager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,7 +68,7 @@ class SongpalEntity(MediaPlayerEntity):
 
     _attr_should_poll = False
     _attr_device_class = MediaPlayerDeviceClass.RECEIVER
-    _attr_supported_features = (
+    _base_supported_features = (
         MediaPlayerEntityFeature.VOLUME_SET
         | MediaPlayerEntityFeature.VOLUME_STEP
         | MediaPlayerEntityFeature.VOLUME_MUTE
@@ -104,6 +106,22 @@ class SongpalEntity(MediaPlayerEntity):
     async def async_added_to_hass(self) -> None:
         """Run when entity is added to hass."""
         await self.async_activate_websocket()
+        await self._async_setup_grouping()
+
+    async def _async_setup_grouping(self) -> None:
+        """Register with the group manager and follow group changes."""
+        entry = self.platform.config_entry
+        assert entry is not None
+        manager = async_get_group_manager(self.hass)
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_GROUP_UPDATED, self.async_write_ha_state
+            )
+        )
+        # Unregister must run even if the registration's first refresh fails.
+        entity_id = self.entity_id
+        self.async_on_remove(lambda: manager.async_unregister(entity_id))
+        await manager.async_register(entity_id, self._name, entry)
 
     @override
     async def async_will_remove_from_hass(self) -> None:
@@ -414,6 +432,37 @@ class SongpalEntity(MediaPlayerEntity):
                 )
                 return
             raise
+
+    @property
+    @override
+    def supported_features(self) -> MediaPlayerEntityFeature:
+        """Flag supported features; grouping only when the group service is found."""
+        features = self._base_supported_features
+        if self.hass is not None and async_get_group_manager(
+            self.hass
+        ).supports_grouping(self.entity_id):
+            features |= MediaPlayerEntityFeature.GROUPING
+        return features
+
+    @property
+    @override
+    def group_members(self) -> list[str] | None:
+        """Return the entity ids of the group, master first."""
+        if self.hass is None:
+            return None
+        return async_get_group_manager(self.hass).group_members(self.entity_id)
+
+    @override
+    async def async_join_players(self, group_members: list[str]) -> None:
+        """Group the given players with this one as the group master."""
+        await async_get_group_manager(self.hass).async_join(
+            self.entity_id, group_members
+        )
+
+    @override
+    async def async_unjoin_player(self) -> None:
+        """Remove this player from its group (dissolves it if this is the master)."""
+        await async_get_group_manager(self.hass).async_unjoin(self.entity_id)
 
     @override
     async def async_mute_volume(self, mute: bool) -> None:
