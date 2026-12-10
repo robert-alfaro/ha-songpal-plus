@@ -61,6 +61,8 @@ REFRESH_INTERVAL = timedelta(seconds=30)
 UPNP_TIMEOUT = 10
 # Seconds to let speakers settle after a group change before reading it back.
 SETTLE_DELAY = 1
+# Seconds after ending a setup to look for speakers rejoining the network.
+REJOIN_DELAY = 15
 
 _UUID_RE = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
@@ -366,8 +368,20 @@ class SongpalGroupManager:
             )
         if surround:
             return SpeakerRole.SURROUND_LEADER
-        # A stereo master that only lists its partner (as LeftPlayer).
+        # A stereo master lists only its partner; it plays the empty side
+        # (right at first, left after a swap).
+        if not owner.mc_left and owner.mc_right:
+            return SpeakerRole.STEREO_LEFT
         return SpeakerRole.STEREO_RIGHT
+
+    def follows_other(self, member: GroupMember) -> bool:
+        """Return whether another speaker controls this speaker's setup.
+
+        Such a speaker (stereo partner or surround rear) leaves the network
+        while the setup is on, so its own controls cannot be used.
+        """
+        owner = self.owner(member)
+        return owner is not None and owner is not member
 
     def owner(self, member: GroupMember) -> GroupMember | None:
         """Return the speaker that controls the setup this speaker is part of.
@@ -467,7 +481,7 @@ class SongpalGroupManager:
             if self.role(leader) is SpeakerRole.SURROUND_LEADER:
                 async with leader.lock:
                     await self._call(mc.abort())
-                await self._async_settle()
+                await self._async_settle(rejoin=True)
             return
         left = self.selected(leader, CONF_SURROUND_LEFT)
         right = self.selected(leader, CONF_SURROUND_RIGHT)
@@ -498,7 +512,7 @@ class SongpalGroupManager:
             if (owner := self.owner(member)) is not None:
                 async with owner.lock:
                     await self._call(self._mc(owner).abort())
-                await self._async_settle()
+                await self._async_settle(rejoin=True)
             return
         mc = self._mc(member)
         partner = self.selected(member, CONF_STEREO_PARTNER)
@@ -529,8 +543,10 @@ class SongpalGroupManager:
             )
         left = owner.mc_state.get("LeftPlayer") or ""
         right = owner.mc_state.get("RightPlayer") or ""
-        if owner.mc_type == GROUP_TYPE_STEREO and not right:
-            right = owner.udn or ""
+        if owner.mc_type == GROUP_TYPE_STEREO:
+            # The master leaves its own side empty; name it explicitly.
+            left = left or owner.udn or ""
+            right = right or owner.udn or ""
         async with owner.lock:
             await self._call(self._mc(owner).change_lr(right, left))
         await self._async_settle()
@@ -560,8 +576,18 @@ class SongpalGroupManager:
             )
         return member.mc
 
-    async def _async_settle(self) -> None:
+    async def _async_settle(self, rejoin: bool = False) -> None:
         await asyncio.sleep(SETTLE_DELAY)
+        await self._async_refresh_all()
+        if rejoin:
+            # Partners/rears take a while to rejoin the network after a
+            # setup ends; look again before the next periodic refresh.
+            self.hass.async_create_background_task(
+                self._async_refresh_later(REJOIN_DELAY), "songpal-rejoin-refresh"
+            )
+
+    async def _async_refresh_later(self, delay: float) -> None:
+        await asyncio.sleep(delay)
         await self._async_refresh_all()
 
     def _slaves_of(self, master: GroupMember) -> list[GroupMember]:

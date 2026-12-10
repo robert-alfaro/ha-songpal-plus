@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
+import contextlib
 import logging
 from typing import override
 
@@ -24,7 +25,7 @@ from homeassistant.components.media_player import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import PlatformNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -99,6 +100,8 @@ class SongpalEntity(MediaPlayerEntity):
 
         self._active_source = None
         self._sources = {}
+        self._inputs_failed = False
+        self._reconnect_now = asyncio.Event()
         self._active_sound_mode = None
         self._sound_modes = {}
 
@@ -115,13 +118,26 @@ class SongpalEntity(MediaPlayerEntity):
         manager = async_get_group_manager(self.hass)
         self.async_on_remove(
             async_dispatcher_connect(
-                self.hass, SIGNAL_GROUP_UPDATED, self.async_write_ha_state
+                self.hass, SIGNAL_GROUP_UPDATED, self._async_group_updated
             )
         )
         # Unregister must run even if the registration's first refresh fails.
         entity_id = self.entity_id
         self.async_on_remove(lambda: manager.async_unregister(entity_id))
         await manager.async_register(entity_id, self._name, entry)
+
+    @callback
+    def _async_group_updated(self) -> None:
+        """Follow a group refresh (periodic, or after a group change)."""
+        if not self._attr_available:
+            # A stereo partner / surround rear is offline while paired; try
+            # to reconnect now rather than at the end of a long backoff.
+            self._reconnect_now.set()
+        elif self._inputs_failed:
+            # Inputs are refused while in a multiroom group; retry them.
+            self.async_schedule_update_ha_state(True)
+        else:
+            self.async_write_ha_state()
 
     @override
     async def async_will_remove_from_hass(self) -> None:
@@ -209,7 +225,10 @@ class SongpalEntity(MediaPlayerEntity):
             delay = INITIAL_RETRY_DELAY
             while not self._attr_available:
                 _LOGGER.debug("Trying to reconnect in %s seconds", delay)
-                await asyncio.sleep(delay)
+                self._reconnect_now.clear()
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(delay):
+                        await self._reconnect_now.wait()
 
                 try:
                     await self._dev.get_supported_methods()
@@ -318,6 +337,9 @@ class SongpalEntity(MediaPlayerEntity):
                 # a source list instead of going unavailable.
                 _LOGGER.debug("Unable to get inputs: %s", ex)
                 inputs = []
+                self._inputs_failed = True
+            else:
+                self._inputs_failed = False
             _LOGGER.debug("Got ins: %s", inputs)
 
             self._sources = OrderedDict()

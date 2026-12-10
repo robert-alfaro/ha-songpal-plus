@@ -45,13 +45,21 @@ async def async_setup_entry(
         if member.can_stereo:
             entities.append(
                 SongpalButton(
-                    manager, member, "swap_stereo", lambda m, s: m.async_swap(s)
+                    manager,
+                    member,
+                    "swap_stereo",
+                    lambda m, s: m.async_swap(s),
+                    master_only=True,
                 )
             )
         if member.mc is not None and member.mc.has_action("X_PlayReactionSound"):
             entities.append(
                 SongpalButton(
-                    manager, member, "identify", lambda m, s: m.async_identify(s)
+                    manager,
+                    member,
+                    "identify",
+                    lambda m, s: m.async_identify(s),
+                    master_only=True,
                 )
             )
         return entities
@@ -70,10 +78,20 @@ class SongpalButton(SongpalMultiChannelEntity, ButtonEntity):
         member: GroupMember,
         key: str,
         press: Press,
+        master_only: bool = False,
     ) -> None:
         """Initialize."""
         super().__init__(manager, member, key)
         self._press = press
+        self._master_only = master_only
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return False on a speaker another one controls (it is offline)."""
+        if not super().available:
+            return False
+        return not (self._master_only and self._manager.follows_other(self.member))
 
     @override
     async def async_press(self) -> None:

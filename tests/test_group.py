@@ -15,10 +15,12 @@ from homeassistant.components.songpal.const import (
     CONF_UDN,
     CONF_UPNP_LOCATION,
     DOMAIN,
+    SIGNAL_GROUP_UPDATED,
 )
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import _create_mocked_device
 
@@ -79,12 +81,13 @@ class FakeNetwork:
                 net.calls.append(("mc_start", eid, group_type, name, left, right))
                 if group_type == "STEREO" and right and net.stereo_needs_empty_right:
                     raise OSError("bad RightPlayer")
-                # Only the leader/master reports the setup.
+                # Only the leader/master reports the setup; like the real
+                # SRS-ZR5, a stereo master leaves its own side empty.
                 net.mc[me] = {
                     "State": "ACTIVE",
                     "GroupType": group_type,
-                    "LeftPlayer": left,
-                    "RightPlayer": right,
+                    "LeftPlayer": "" if _bare(left) == me else left,
+                    "RightPlayer": "" if _bare(right) == me else right,
                 }
 
             async def abort(self):
@@ -93,7 +96,10 @@ class FakeNetwork:
 
             async def change_lr(self, left, right):
                 net.calls.append(("mc_change_lr", eid, left, right))
-                net.mc[me]["LeftPlayer"], net.mc[me]["RightPlayer"] = left, right
+                if not left or not right:
+                    raise OSError("X_ChangeLR failed (816)")
+                net.mc[me]["LeftPlayer"] = "" if _bare(left) == me else left
+                net.mc[me]["RightPlayer"] = "" if _bare(right) == me else right
 
             async def play_rear_sound(self, speaker):
                 net.calls.append(("rear_sound", eid, speaker))
@@ -206,6 +212,7 @@ async def network(hass: HomeAssistant):
             side_effect=fake_ssdp,
         ),
         patch("homeassistant.components.songpal.group.SETTLE_DELAY", 0),
+        patch("homeassistant.components.songpal.group.REJOIN_DELAY", 0),
     ):
         # Setting up one entry sets up the integration and all its entries.
         entry = hass.config_entries.async_entries(DOMAIN)[0]
@@ -403,19 +410,22 @@ async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
     await _svc(hass, "button", "press", "button.speaker_a_test_rear_left")
     assert network.calls[-1] == ("rear_sound", A, "LEFT")
 
-    await _svc(hass, "button", "press", "button.speaker_b_identify")
-    assert network.calls[-1] == ("reaction_sound", B, "LEFT")
+    # Rears are driven by the soundbar (its test buttons), not themselves.
+    assert _state(hass, "button.speaker_b_identify") == "unavailable"
 
     await _svc(hass, "button", "press", "button.speaker_a_swap_rear_left_right")
     assert network.calls[-1] == ("mc_change_lr", A, UDN[C], UDN[B])
     assert _state(hass, ROLE_B) == "surround_rear_right"
     assert _state(hass, "select.speaker_a_surround_rear_left") == "Speaker C"
 
-    await _svc(hass, "button", "press", "button.speaker_b_identify")
-    assert network.calls[-1] == ("reaction_sound", B, "RIGHT")
+    await _svc(hass, "button", "press", "button.speaker_a_test_rear_right")
+    assert network.calls[-1] == ("rear_sound", A, "RIGHT")
 
     await _svc(hass, "switch", "turn_off", "switch.speaker_a_surround")
     assert network.calls[-1] == ("mc_abort", A)
+
+    await _svc(hass, "button", "press", "button.speaker_b_identify")
+    assert network.calls[-1] == ("reaction_sound", B, "TONE")
     for role in (ROLE_A, ROLE_B, ROLE_C):
         assert _state(hass, role) == "none"
 
@@ -479,13 +489,27 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
     await _svc(hass, "button", "press", "button.speaker_c_identify")
     assert network.calls[-1] == ("reaction_sound", C, "RIGHT")
 
-    await _svc(hass, "button", "press", "button.speaker_b_swap_stereo_left_right")
+    # The partner is offline while paired: its own buttons are unavailable.
+    assert _state(hass, "button.speaker_b_identify") == "unavailable"
+    assert _state(hass, "button.speaker_b_swap_stereo_left_right") == "unavailable"
+    assert _state(hass, "button.speaker_c_swap_stereo_left_right") != "unavailable"
+
+    await _svc(hass, "button", "press", "button.speaker_c_swap_stereo_left_right")
     assert network.calls[-1] == ("mc_change_lr", C, UDN[C], UDN[B])
+    assert _state(hass, ROLE_B) == "stereo_right"
+    assert _state(hass, ROLE_C) == "stereo_left"
+
+    # Swapping back names the master's (empty) side explicitly.
+    await _svc(hass, "button", "press", "button.speaker_c_swap_stereo_left_right")
+    assert network.calls[-1] == ("mc_change_lr", C, UDN[B], UDN[C])
+    assert _state(hass, ROLE_B) == "stereo_left"
+    assert _state(hass, ROLE_C) == "stereo_right"
 
     # Turning it off on the partner aborts it on the master.
     await _svc(hass, "switch", "turn_off", "switch.speaker_b_stereo_pair")
     assert network.calls[-1] == ("mc_abort", C)
     assert _state(hass, ROLE_B) == "none"
+    assert _state(hass, "button.speaker_b_identify") != "unavailable"
 
 
 async def test_stereo_empty_right_fallback(
@@ -550,3 +574,9 @@ async def test_inputs_unsupported_stays_available(
     state = hass.states.get(B)
     assert state.state == "on"
     assert state.attributes.get("source_list") in (None, [])
+
+    # Once out of the group, the next group refresh reads the inputs again.
+    network.devices[B].get_inputs.side_effect = None
+    async_dispatcher_send(hass, SIGNAL_GROUP_UPDATED)
+    await hass.async_block_till_done()
+    assert hass.states.get(B).attributes.get("source_list")

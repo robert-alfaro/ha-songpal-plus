@@ -70,9 +70,15 @@ surround leader, surround rear left/right, or stereo left/right. Changing a
 rear or partner while the setup is active restarts it with the new choice.
 The choices are saved in the config entry's options.
 
-Not yet confirmed on hardware: whether `X_Start` alone is enough, or the Sony app
-first sends `X_Invite` (Wi-Fi details) to the speakers; and whether a stereo
-master wants its own UDN as `RightPlayer` (an empty one is tried if not).
+While a pair or surround setup is on, the partner/rears leave the home network
+(the leader talks to them directly), so their media players are unavailable
+and their own Identify/Swap buttons are disabled; use the leader's. The
+leader keeps its inputs, so HDMI on the leader plays on both speakers. When a
+setup ends, the speakers are looked for again after 15 seconds.
+
+Confirmed on an SRS-ZR5 pair: `X_Start` works once the speakers are out of any
+multiroom group (no `X_Invite` needed). The master reports only its partner,
+leaving its own side empty in `X_GetState`.
 
 Debug logging:
 
