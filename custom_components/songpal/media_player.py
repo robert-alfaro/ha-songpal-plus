@@ -142,10 +142,27 @@ class SongpalEntity(MediaPlayerEntity):
         entry = self.platform.config_entry
         assert entry is not None
         self._settings = async_get_settings(self.hass, entry)
-        self.async_on_remove(self._settings.async_disconnected)
+        self._settings.media_player = self
+        self.async_on_remove(self._async_detach_settings)
         self._async_sync_settings()
         await self.async_activate_websocket()
         await self._async_setup_grouping()
+
+    @callback
+    def _async_detach_settings(self) -> None:
+        assert self._settings is not None
+        self._settings.async_disconnected()
+        if self._settings.media_player is self:
+            self._settings.media_player = None
+        self._settings.async_media_player_updated()
+
+    @callback
+    @override
+    def async_write_ha_state(self) -> None:
+        """Write the state; entities mirroring it (Source) follow."""
+        super().async_write_ha_state()
+        if self._settings is not None:
+            self._settings.async_media_player_updated()
 
     @callback
     def _async_sync_settings(self) -> None:

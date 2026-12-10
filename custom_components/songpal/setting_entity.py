@@ -78,6 +78,7 @@ class SongpalSettingEntity(Entity):
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mp_unique_id)})
         if definition.is_config:
             self._attr_entity_category = EntityCategory.CONFIG
+        self._attr_entity_registry_enabled_default = definition.enabled_default
 
     @property
     def setting(self) -> SettingValue | None:

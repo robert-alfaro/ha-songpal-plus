@@ -4,7 +4,8 @@ from collections.abc import Callable
 from typing import override
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
@@ -57,6 +58,35 @@ def async_setup_multichannel_platform(
         async_dispatcher_connect(hass, SIGNAL_MULTICHANNEL_READY, _async_add)
     )
     _async_add(entry.entry_id)
+
+
+@callback
+def async_when_media_player_known(
+    hass: HomeAssistant, entry: ConfigEntry, action: Callable[[str], None]
+) -> None:
+    """Run action with the media player's unique id once it is registered.
+
+    Entities on the speaker's device need it; on a first setup the media
+    player may be registered after the other platforms are set up.
+    """
+    if (unique_id := media_player_unique_id(hass, entry.entry_id)) is not None:
+        action(unique_id)
+        return
+    unsub: CALLBACK_TYPE | None = None
+
+    @callback
+    def _registry_updated(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        nonlocal unsub
+        if event.data["action"] != "create" or unsub is None:
+            return
+        if (unique_id := media_player_unique_id(hass, entry.entry_id)) is None:
+            return
+        unsub()
+        unsub = None
+        action(unique_id)
+
+    unsub = hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _registry_updated)
+    entry.async_on_unload(lambda: unsub() if unsub else None)
 
 
 class SongpalMultiChannelEntity(Entity):

@@ -39,16 +39,14 @@ TYPE_INTEGER = "integerTarget"
 TYPE_DOUBLE = "doubleNumberTarget"
 SUPPORTED_TYPES = {TYPE_BOOLEAN, TYPE_ENUM, TYPE_INTEGER, TYPE_DOUBLE}
 
-# Covered elsewhere, or not useful as entities.
-SKIPPED_TARGETS = {
-    "soundField",  # The media player's sound mode.
-    "deviceName",
-    "timeZone",
-}
+# Not useful as entities, or playback (not device) features.
+SKIPPED_TARGETS = {"deviceName", "timeZone"}
 SKIPPED_GET_APIS = {
-    "getPlaybackModeSettings",  # Repeat/shuffle: media player features.
+    "getPlaybackModeSettings",  # Repeat / shuffle.
     "getWuTangInfo",  # Google Cast usage data / activation.
 }
+# Also on the media player: created disabled by default.
+DISABLED_TARGETS = {"soundField"}  # The media player's sound mode.
 # Read calls tried when a speaker has no settings menu.
 FALLBACK_GET_APIS = (
     ("audio", "getSoundSettings", "setSoundSettings"),
@@ -89,6 +87,11 @@ class SettingDef:
         if (not title or title.isdigit()) and self.path:
             return f"{self.path[-1]} {title}".strip()
         return title or _prettify(self.target)
+
+    @property
+    def enabled_default(self) -> bool:
+        """Return whether the entity starts enabled (not a media player duplicate)."""
+        return self.target not in DISABLED_TARGETS
 
     @property
     def is_config(self) -> bool:
@@ -182,6 +185,9 @@ class SongpalSettings:
         # Availability from the menu (with its directories), by key.
         self._menu_available: dict[str, bool] = {}
         self._listeners: list[Callable[[], None]] = []
+        # The media player, for entities mirroring it (Source).
+        self.media_player: Any = None
+        self._media_player_listeners: list[Callable[[], None]] = []
         self._def_listeners: list[Callable[[], None]] = []
         self._refresh = Debouncer(
             hass,
@@ -206,6 +212,20 @@ class SongpalSettings:
         """Call listener when new settings are discovered."""
         self._def_listeners.append(listener)
         return lambda: self._def_listeners.remove(listener)
+
+    @callback
+    def async_add_media_player_listener(
+        self, listener: Callable[[], None]
+    ) -> CALLBACK_TYPE:
+        """Call listener when the media player's state is written."""
+        self._media_player_listeners.append(listener)
+        return lambda: self._media_player_listeners.remove(listener)
+
+    @callback
+    def async_media_player_updated(self) -> None:
+        """Tell listeners the media player's state changed."""
+        for listener in list(self._media_player_listeners):
+            listener()
 
     @callback
     def _async_notify(self) -> None:

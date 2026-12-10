@@ -198,6 +198,16 @@ class FakeSpeaker:
             "getDeviceMiscSettings": {
                 "deviceName": {"type": "stringTarget", "currentValue": "HT-NT5"},
             },
+            "getPlaybackModeSettings": {
+                "repeatType": {
+                    "type": "enumTarget",
+                    "currentValue": "off",
+                    "candidate": [
+                        {"value": "off", "title": "Off"},
+                        {"value": "all", "title": "All"},
+                    ],
+                },
+            },
         }
         self.sets: list[tuple[str, dict[str, Any]]] = []
         self.tree: dict[str, Any] | None = TREE
@@ -233,6 +243,9 @@ class FakeSpeaker:
                 "getPowerSettings": getter("getPowerSettings"),
                 "setPowerSettings": setter("setPowerSettings", "getPowerSettings"),
                 "getDeviceMiscSettings": getter("getDeviceMiscSettings"),
+            },
+            "avContent": {
+                "getPlaybackModeSettings": getter("getPlaybackModeSettings"),
             },
             "audio": {
                 "getSoundSettings": getter("getSoundSettings"),
@@ -294,14 +307,24 @@ async def test_entities_from_settings(
     assert quick.entity_category is EntityCategory.CONFIG
     assert registry.async_get("switch.name_night").entity_category is None
 
-    # Covered elsewhere or not useful: sound field, repeat, strings.
-    for entity_id in ("select.name_sound_field", "select.name_repeat"):
-        assert hass.states.get(entity_id) is None
+    # The sound mode is also on the media player: disabled by default.
+    assert hass.states.get("select.name_sound_field") is None
+    assert registry.async_get("select.name_sound_field").disabled_by is (
+        er.RegistryEntryDisabler.INTEGRATION
+    )
+    # Repeat / shuffle are playback features, not settings.
+    assert hass.states.get("select.name_repeat") is None
+    assert not [
+        e
+        for e in er.async_entries_for_config_entry(registry, speaker.entry.entry_id)
+        if "repeat" in e.unique_id
+    ]
     assert not [e for e in registry.entities.values() if "deviceName" in e.unique_id]
 
     # The definitions are saved for when the speaker is offline.
     saved = {s["target"] for s in speaker.entry.data[CONF_SETTINGS]}
     assert saved == {
+        "soundField",
         "clearAudio",
         "nightMode",
         "voice",
@@ -349,7 +372,7 @@ async def test_without_settings_menu(hass: HomeAssistant) -> None:
         await hass.async_block_till_done(wait_background_tasks=True)
     assert _state(hass, "switch.name_night") == "off"
     assert _state(hass, "select.name_voice") == "Up 1"
-    assert hass.states.get("select.name_sound_field") is None
+    assert er.async_get(hass).async_get("select.name_sound_field").disabled_by
     # Without a title, the setting's id is made readable.
     assert _state(hass, "switch.name_clear_audio") == "on"
 
@@ -375,3 +398,20 @@ async def test_ip_address_sensor(hass: HomeAssistant, speaker: FakeSpeaker) -> N
     reg = er.async_get(hass).async_get("sensor.name_ip_address")
     assert reg.entity_category is EntityCategory.DIAGNOSTIC
     assert reg.device_id == er.async_get(hass).async_get("media_player.name").device_id
+
+
+async def test_source_select(hass: HomeAssistant, speaker: FakeSpeaker) -> None:
+    """The media player's input as a select, disabled by default."""
+    registry = er.async_get(hass)
+    entity_id = "select.name_source"
+    assert registry.async_get(entity_id).disabled_by is (
+        er.RegistryEntryDisabler.INTEGRATION
+    )
+    registry.async_update_entity(entity_id, disabled_by=None)
+    await hass.config_entries.async_reload(speaker.entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    state = hass.states.get(entity_id)
+    player = hass.states.get("media_player.name")
+    assert state.attributes["options"] == player.attributes["source_list"]
+    assert state.state == player.attributes["source"]

@@ -122,9 +122,10 @@ entity is created for each, named as the speaker names it:
 Sound settings show as controls; system settings (standby, auto update, HDMI
 control) as configuration. A setting the speaker marks unavailable (for the
 current input or mode) is unavailable in Home Assistant too. Changes made in
-the Sony app or with the remote show up right away. Skipped: Sound Field (the
-media player's sound mode), repeat/shuffle, Google Cast data sharing, device
-name and time zone.
+the Sony app or with the remote show up right away. Sound Field and
+**Source** (both also on the media player) are created disabled by default;
+enable them to use them in automations or dashboards. Skipped: repeat/shuffle
+(playback features), Google Cast data sharing, device name and time zone.
 
 The settings found are saved on the config entry, so their entities exist
 (unavailable) while the speaker is offline. A diagnostic **IP address**

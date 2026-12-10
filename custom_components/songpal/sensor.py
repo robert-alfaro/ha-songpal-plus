@@ -6,14 +6,16 @@ from urllib.parse import urlparse
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_ENDPOINT, DOMAIN
-from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
-from .group import media_player_unique_id
+from .entity import (
+    SongpalMultiChannelEntity,
+    async_setup_multichannel_platform,
+    async_when_media_player_known,
+)
 from .multichannel import SpeakerRole
 
 
@@ -30,29 +32,12 @@ async def async_setup_entry(
         lambda manager, member: [SpeakerRoleSensor(manager, member, "speaker_role")],
     )
 
-    # The IP address joins the media player's device, which must be known:
-    # on a first setup the media player may be registered after this.
-    @callback
-    def _async_add_ip() -> bool:
-        if (unique_id := media_player_unique_id(hass, entry.entry_id)) is None:
-            return False
-        async_add_entities([IpAddressSensor(entry, unique_id)])
-        return True
-
-    if not _async_add_ip():
-        unsub = None
-
-        @callback
-        def _registry_updated(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
-            nonlocal unsub
-            if event.data["action"] == "create" and _async_add_ip() and unsub:
-                unsub()
-                unsub = None
-
-        unsub = hass.bus.async_listen(
-            er.EVENT_ENTITY_REGISTRY_UPDATED, _registry_updated
-        )
-        entry.async_on_unload(lambda: unsub() if unsub else None)
+    # On the speaker's device, once its media player is registered.
+    async_when_media_player_known(
+        hass,
+        entry,
+        lambda unique_id: async_add_entities([IpAddressSensor(entry, unique_id)]),
+    )
 
 
 class SpeakerRoleSensor(SongpalMultiChannelEntity, SensorEntity):

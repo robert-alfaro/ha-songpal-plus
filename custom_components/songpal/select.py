@@ -5,17 +5,23 @@ from typing import override
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_STEREO_PARTNER, CONF_SURROUND_LEFT, CONF_SURROUND_RIGHT
-from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
+from .const import CONF_STEREO_PARTNER, CONF_SURROUND_LEFT, CONF_SURROUND_RIGHT, DOMAIN
+from .entity import (
+    SongpalMultiChannelEntity,
+    async_setup_multichannel_platform,
+    async_when_media_player_known,
+)
 from .group import GroupMember, SongpalGroupManager
 from .setting_entity import (
     ENUM_TYPES,
     SongpalSettingSelect,
     async_setup_settings_platform,
 )
+from .settings import SongpalSettings, async_get_settings
 
 NO_SPEAKER = "None"
 
@@ -43,6 +49,14 @@ async def async_setup_entry(
         return entities
 
     async_setup_multichannel_platform(hass, entry, async_add_entities, _factory)
+    # The media player's input, also as a select (disabled by default).
+    async_when_media_player_known(
+        hass,
+        entry,
+        lambda unique_id: async_add_entities(
+            [SourceSelect(async_get_settings(hass, entry), unique_id)]
+        ),
+    )
     # The speaker's own settings.
     async_setup_settings_platform(
         hass, entry, async_add_entities, ENUM_TYPES, SongpalSettingSelect
@@ -117,3 +131,56 @@ class StereoPartnerSelect(_SpeakerSelect):
     def _current(self) -> GroupMember | None:
         # While paired, both speakers show each other.
         return self._manager.stereo_partner(self.member)
+
+
+class SourceSelect(SelectEntity):
+    """The media player's input (source), as a select.
+
+    Disabled by default: the media player has it already.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "source"
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, store: SongpalSettings, mp_unique_id: str) -> None:
+        """Initialize."""
+        self._store = store
+        self._attr_unique_id = f"{mp_unique_id}_source"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mp_unique_id)})
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return whether the media player is available with inputs."""
+        player = self._store.media_player
+        return player is not None and player.available and bool(player.source_list)
+
+    @property
+    @override
+    def options(self) -> list[str]:
+        """Return the inputs."""
+        player = self._store.media_player
+        return list(player.source_list or []) if player is not None else []
+
+    @property
+    @override
+    def current_option(self) -> str | None:
+        """Return the current input."""
+        player = self._store.media_player
+        return player.source if player is not None else None
+
+    @override
+    async def async_select_option(self, option: str) -> None:
+        """Switch input."""
+        if (player := self._store.media_player) is None:
+            raise HomeAssistantError("The speaker is not set up")
+        await player.async_select_source(option)
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Follow the media player."""
+        self.async_on_remove(
+            self._store.async_add_media_player_listener(self.async_write_ha_state)
+        )

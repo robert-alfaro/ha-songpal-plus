@@ -1,126 +1,129 @@
 {
-  "config": {
-    "abort": {
-      "already_configured": "Device is already configured",
-      "not_songpal_device": "Not a Songpal device"
-    },
-    "error": {
-      "cannot_connect": "Failed to connect"
-    },
-    "flow_title": "{name} ({host})",
-    "step": {
-      "init": {
-        "description": "Do you want to set up {name} ({host})?"
-      },
-      "user": {
-        "data": {
-          "endpoint": "Endpoint"
-        }
-      }
-    }
-  },
-  "entity": {
-    "button": {
-      "identify": {
-        "name": "Identify"
-      },
-      "separate_surround": {
-        "name": "Separate"
-      },
-      "swap_stereo": {
-        "name": "Swap left/right"
-      },
-      "swap_surround": {
-        "name": "Swap rear left/right"
-      },
-      "test_rear_left": {
-        "name": "Test rear left"
-      },
-      "test_rear_right": {
-        "name": "Test rear right"
-      },
-      "unpair_stereo": {
-        "name": "Unpair"
-      }
-    },
-    "number": {
-      "distance_rear_left": {
-        "name": "Rear left distance"
-      },
-      "distance_rear_right": {
-        "name": "Rear right distance"
-      },
-      "level_rear_left": {
-        "name": "Rear left level"
-      },
-      "level_rear_right": {
-        "name": "Rear right level"
-      }
-    },
-    "select": {
-      "stereo_partner": {
-        "name": "Stereo partner"
-      },
-      "surround_rear_left": {
-        "name": "Surround rear left"
-      },
-      "surround_rear_right": {
-        "name": "Surround rear right"
-      }
-    },
-    "sensor": {
-      "speaker_role": {
-        "name": "Speaker role",
-        "state": {
-          "none": "None",
-          "surround_leader": "Surround leader",
-          "surround_rear_left": "Surround rear left",
-          "surround_rear_right": "Surround rear right",
-          "stereo_left": "Stereo left",
-          "stereo_right": "Stereo right"
-        }
-      },
-      "ip_address": {
-        "name": "IP address"
-      }
-    },
-    "switch": {
-      "stereo_pair": {
-        "name": "Stereo pair"
-      },
-      "surround": {
-        "name": "Surround"
-      }
-    },
-    "text": {
-      "stereo_name": {
-        "name": "Name"
-      },
-      "surround_name": {
-        "name": "Name"
-      }
-    }
-  },
-  "issues": {
-    "deprecated_yaml_import_issue_cannot_connect": {
-      "description": "Configuring {integration_title} using YAML is being removed, but the device could not be reached while importing your YAML configuration. Make sure the device is powered on and reachable and restart Home Assistant to try the import again, or remove the `{domain}` configuration from your `configuration.yaml` file and set up the integration from the UI.",
-      "title": "The {integration_title} YAML configuration import failed"
-    }
-  },
-  "services": {
-    "set_sound_setting": {
-      "description": "Change sound setting.",
-      "fields": {
-        "name": {
-          "description": "Name of the setting.",
-          "name": "Name"
+    "config": {
+        "abort": {
+            "already_configured": "Device is already configured",
+            "not_songpal_device": "Not a Songpal device"
         },
-        "value": {
-          "description": "Value to set.",
-          "name": "Value"
+        "error": {
+            "cannot_connect": "Failed to connect"
+        },
+        "flow_title": "{name} ({host})",
+        "step": {
+            "init": {
+                "description": "Do you want to set up {name} ({host})?"
+            },
+            "user": {
+                "data": {
+                    "endpoint": "Endpoint"
+                }
+            }
         }
-      },
-      "name": "Sets sound setting"
+    },
+    "entity": {
+        "button": {
+            "identify": {
+                "name": "Identify"
+            },
+            "separate_surround": {
+                "name": "Separate"
+            },
+            "swap_stereo": {
+                "name": "Swap left/right"
+            },
+            "swap_surround": {
+                "name": "Swap rear left/right"
+            },
+            "test_rear_left": {
+                "name": "Test rear left"
+            },
+            "test_rear_right": {
+                "name": "Test rear right"
+            },
+            "unpair_stereo": {
+                "name": "Unpair"
+            }
+        },
+        "number": {
+            "distance_rear_left": {
+                "name": "Rear left distance"
+            },
+            "distance_rear_right": {
+                "name": "Rear right distance"
+            },
+            "level_rear_left": {
+                "name": "Rear left level"
+            },
+            "level_rear_right": {
+                "name": "Rear right level"
+            }
+        },
+        "select": {
+            "source": {
+                "name": "Source"
+            },
+            "stereo_partner": {
+                "name": "Stereo partner"
+            },
+            "surround_rear_left": {
+                "name": "Surround rear left"
+            },
+            "surround_rear_right": {
+                "name": "Surround rear right"
+            }
+        },
+        "sensor": {
+            "ip_address": {
+                "name": "IP address"
+            },
+            "speaker_role": {
+                "name": "Speaker role",
+                "state": {
+                    "none": "None",
+                    "stereo_left": "Stereo left",
+                    "stereo_right": "Stereo right",
+                    "surround_leader": "Surround leader",
+                    "surround_rear_left": "Surround rear left",
+                    "surround_rear_right": "Surround rear right"
+                }
+            }
+        },
+        "switch": {
+            "stereo_pair": {
+                "name": "Stereo pair"
+            },
+            "surround": {
+                "name": "Surround"
+            }
+        },
+        "text": {
+            "stereo_name": {
+                "name": "Name"
+            },
+            "surround_name": {
+                "name": "Name"
+            }
+        }
+    },
+    "issues": {
+        "deprecated_yaml_import_issue_cannot_connect": {
+            "description": "Configuring {integration_title} using YAML is being removed, but the device could not be reached while importing your YAML configuration. Make sure the device is powered on and reachable and restart Home Assistant to try the import again, or remove the `{domain}` configuration from your `configuration.yaml` file and set up the integration from the UI.",
+            "title": "The {integration_title} YAML configuration import failed"
+        }
+    },
+    "services": {
+        "set_sound_setting": {
+            "description": "Change sound setting.",
+            "fields": {
+                "name": {
+                    "description": "Name of the setting.",
+                    "name": "Name"
+                },
+                "value": {
+                    "description": "Value to set.",
+                    "name": "Value"
+                }
+            },
+            "name": "Sets sound setting"
+        }
     }
-  }
 }

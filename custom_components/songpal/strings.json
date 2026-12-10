@@ -58,6 +58,9 @@
       }
     },
     "select": {
+      "source": {
+        "name": "Source"
+      },
       "stereo_partner": {
         "name": "Stereo partner"
       },
