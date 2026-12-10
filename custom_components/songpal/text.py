@@ -10,7 +10,12 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_STEREO_NAME, CONF_SURROUND_NAME
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
-from .group import GroupMember, SongpalGroupManager
+from .group import (
+    GROUP_KIND_STEREO,
+    GROUP_KIND_SURROUND,
+    GroupMember,
+    SongpalGroupManager,
+)
 
 
 async def async_setup_entry(
@@ -22,13 +27,23 @@ async def async_setup_entry(
 
     def _factory(manager: SongpalGroupManager, member: GroupMember):
         entities: list[TextEntity] = []
-        if member.can_lead_surround:
+        # On the group devices this speaker leads.
+        kinds = manager.group_kinds(member)
+        if member.can_lead_surround and GROUP_KIND_SURROUND in kinds:
             entities.append(
-                SetupNameText(manager, member, "surround_name", CONF_SURROUND_NAME)
+                SetupNameText(
+                    manager,
+                    member,
+                    "surround_name",
+                    CONF_SURROUND_NAME,
+                    GROUP_KIND_SURROUND,
+                )
             )
-        if member.can_stereo:
+        if member.can_stereo and GROUP_KIND_STEREO in kinds:
             entities.append(
-                SetupNameText(manager, member, "stereo_name", CONF_STEREO_NAME)
+                SetupNameText(
+                    manager, member, "stereo_name", CONF_STEREO_NAME, GROUP_KIND_STEREO
+                )
             )
         return entities
 
@@ -52,9 +67,10 @@ class SetupNameText(SongpalMultiChannelEntity, TextEntity):
         member: GroupMember,
         key: str,
         option: str,
+        group_kind: str,
     ) -> None:
         """Initialize."""
-        super().__init__(manager, member, key)
+        super().__init__(manager, member, key, group_kind)
         self._option = option
 
     @property

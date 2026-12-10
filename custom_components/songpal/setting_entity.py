@@ -15,7 +15,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
-from .entity import media_player_unique_id
+from .group import media_player_unique_id
 from .settings import (
     TYPE_BOOLEAN,
     TYPE_DOUBLE,

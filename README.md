@@ -92,6 +92,22 @@ multiroom group (no `X_Invite` needed). The master reports only its partner,
 leaving its own side empty in `X_GetState`. `X_PlayReactionSound` fails
 (UPnP 810) on a paired master for LEFT, RIGHT and TONE alike.
 
+### Group devices
+
+Once a stereo partner or surround rears are chosen, the leading speaker gets
+a group device (e.g. "SRS-ZR5 4C9A87 Stereo", "HT-NT5 Surround"), named
+after the pair / surround name. It holds the group's controls:
+
+| Group device | Entities |
+|---|---|
+| Stereo pair | Swap left/right, Unpair, Name |
+| Surround | Swap rear left/right, Separate, Name, Test rear left/right, rear distances and levels |
+
+While the setup is on, the speakers show as "Connected via" the group device.
+Starting a setup, and choosing partner / rears, stays on the speakers;
+their Stereo pair / Surround switches can also end it. The group device is
+kept when the setup ends, so its entities keep their ids.
+
 ## Speaker settings
 
 Each speaker describes its own settings (like the Sony app's menus), and an

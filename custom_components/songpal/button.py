@@ -10,7 +10,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
-from .group import GroupMember, SongpalGroupManager
+from .group import (
+    GROUP_KIND_STEREO,
+    GROUP_KIND_SURROUND,
+    GroupMember,
+    SongpalGroupManager,
+)
 from .multichannel import STEREO_ROLES, SpeakerRole
 
 type Press = Callable[[SongpalGroupManager, GroupMember], Awaitable[None]]
@@ -21,8 +26,8 @@ def _in_surround(manager: SongpalGroupManager, member: GroupMember) -> bool:
     return manager.role(member) is SpeakerRole.SURROUND_LEADER
 
 
-def _in_stereo(manager: SongpalGroupManager, member: GroupMember) -> bool:
-    return manager.role(member) in STEREO_ROLES
+def _leads_stereo(manager: SongpalGroupManager, member: GroupMember) -> bool:
+    return manager.role(member) in STEREO_ROLES and manager.owner(member) is member
 
 
 def _not_in_setup(manager: SongpalGroupManager, member: GroupMember) -> bool:
@@ -39,41 +44,47 @@ async def async_setup_entry(
 
     def _factory(manager: SongpalGroupManager, member: GroupMember):
         entities: list[ButtonEntity] = []
-        if member.can_lead_surround:
+        kinds = manager.group_kinds(member)
+        # On the surround group device the soundbar leads.
+        if member.can_lead_surround and GROUP_KIND_SURROUND in kinds:
             entities += [
                 SongpalButton(
                     manager,
                     member,
-                    "test_rear_left",
-                    lambda m, s: m.async_play_rear_sound(s, "LEFT"),
+                    key,
+                    press,
                     _in_surround,
-                ),
-                SongpalButton(
-                    manager,
-                    member,
-                    "test_rear_right",
-                    lambda m, s: m.async_play_rear_sound(s, "RIGHT"),
-                    _in_surround,
-                ),
-                SongpalButton(
-                    manager,
-                    member,
-                    "swap_surround",
-                    lambda m, s: m.async_swap(s),
-                    _in_surround,
-                ),
-            ]
-        if member.can_stereo:
-            entities.append(
-                # Works from either speaker: it is sent to the pair's master.
-                SongpalButton(
-                    manager,
-                    member,
-                    "swap_stereo",
-                    lambda m, s: m.async_swap(s),
-                    _in_stereo,
+                    group_kind=GROUP_KIND_SURROUND,
                 )
-            )
+                for key, press in (
+                    ("test_rear_left", lambda m, s: m.async_play_rear_sound(s, "LEFT")),
+                    (
+                        "test_rear_right",
+                        lambda m, s: m.async_play_rear_sound(s, "RIGHT"),
+                    ),
+                    ("swap_surround", lambda m, s: m.async_swap(s)),
+                    (
+                        "separate_surround",
+                        lambda m, s: m.async_set_surround(s, False),
+                    ),
+                )
+            ]
+        # On the stereo group device this speaker leads.
+        if member.can_stereo and GROUP_KIND_STEREO in kinds:
+            entities += [
+                SongpalButton(
+                    manager,
+                    member,
+                    key,
+                    press,
+                    _leads_stereo,
+                    group_kind=GROUP_KIND_STEREO,
+                )
+                for key, press in (
+                    ("swap_stereo", lambda m, s: m.async_swap(s)),
+                    ("unpair_stereo", lambda m, s: m.async_set_stereo(s, False)),
+                )
+            ]
         if member.can_identify:
             entities.append(
                 SongpalButton(
@@ -101,9 +112,13 @@ class SongpalButton(SongpalMultiChannelEntity, ButtonEntity):
         key: str,
         press: Press,
         available_when: Check,
+        group_kind: str | None = None,
     ) -> None:
         """Initialize."""
-        super().__init__(manager, member, key)
+        super().__init__(manager, member, key, group_kind)
+        if group_kind is not None:
+            # The group device's own controls.
+            self._attr_entity_category = None
         self._press = press
         self._available_when = available_when
 

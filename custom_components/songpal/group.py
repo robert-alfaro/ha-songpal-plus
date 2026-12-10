@@ -25,7 +25,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service_info.ssdp import ATTR_UPNP_UDN
@@ -33,6 +33,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_ENDPOINT,
+    CONF_GROUP_DEVICES,
     CONF_MC_ACTIONS,
     CONF_MC_CAPABILITY,
     CONF_STEREO_NAME,
@@ -194,6 +195,80 @@ class GroupMember:
         return self.control is not None and self.udn is not None
 
 
+GROUP_KIND_STEREO = "stereo"
+GROUP_KIND_SURROUND = "surround"
+# Group device kinds, with their device model text.
+GROUP_KINDS = {GROUP_KIND_STEREO: "Stereo pair", GROUP_KIND_SURROUND: "Surround"}
+
+
+def group_device_identifier(mp_unique_id: str, kind: str) -> tuple[str, str]:
+    """Return the identifier of the group device a speaker leads."""
+    return (DOMAIN, f"{mp_unique_id}_{kind}_group")
+
+
+def media_player_unique_id(hass: HomeAssistant, entry_id: str) -> str | None:
+    """Return the unique id of an entry's media player (its MAC address).
+
+    The speaker device's identifier is this id. Read from the entity
+    registry, so it is known while the speaker is offline.
+    """
+    registry = er.async_get(hass)
+    return next(
+        (
+            reg.unique_id
+            for reg in er.async_entries_for_config_entry(registry, entry_id)
+            if reg.domain == "media_player"
+        ),
+        None,
+    )
+
+
+# Entities on group devices, by kind: (platform, key).
+GROUP_ENTITIES = {
+    GROUP_KIND_STEREO: (
+        ("button", "swap_stereo"),
+        ("button", "unpair_stereo"),
+        ("text", "stereo_name"),
+    ),
+    GROUP_KIND_SURROUND: (
+        ("button", "test_rear_left"),
+        ("button", "test_rear_right"),
+        ("button", "swap_surround"),
+        ("button", "separate_surround"),
+        ("text", "surround_name"),
+        ("number", "distance_rear_left"),
+        ("number", "distance_rear_right"),
+        ("number", "level_rear_left"),
+        ("number", "level_rear_right"),
+    ),
+}
+
+
+@callback
+def async_remove_stale_group_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove group entities of a speaker that leads no such group device.
+
+    Before group devices, every capable speaker had swap / name entities;
+    now only the leader's group device does.
+    """
+    if (mp_unique_id := media_player_unique_id(hass, entry.entry_id)) is None:
+        return
+    kinds = set(entry.data.get(CONF_GROUP_DEVICES, []))
+    registry = er.async_get(hass)
+    for kind, entities in GROUP_ENTITIES.items():
+        if kind in kinds:
+            continue
+        for platform, key in entities:
+            entity_id = registry.async_get_entity_id(
+                platform, DOMAIN, f"{mp_unique_id}_{key}"
+            )
+            if entity_id is not None:
+                _LOGGER.debug(
+                    "Removing %s: %s leads no %s", entity_id, entry.title, kind
+                )
+                registry.async_remove(entity_id)
+
+
 @callback
 def async_get_group_manager(hass: HomeAssistant) -> SongpalGroupManager:
     """Return the group manager, creating it if needed."""
@@ -234,6 +309,7 @@ class SongpalGroupManager:
             self._unsub_refresh = async_track_time_interval(
                 self.hass, self._async_refresh_all, REFRESH_INTERVAL
             )
+        self._async_update_group_devices()
 
     @callback
     def async_unregister_entry(self, entry_id: str) -> None:
@@ -510,6 +586,7 @@ class SongpalGroupManager:
             member.entry,
             options={**member.entry.options, option: choice.udn if choice else None},
         )
+        self._async_update_group_devices()
         if option == CONF_STEREO_PARTNER:
             paired = self.role(member) in STEREO_ROLES
             if paired and choice is not self.stereo_partner(member):
@@ -664,6 +741,55 @@ class SongpalGroupManager:
             return None
         return self.owner(member)
 
+    # Group devices (one per leader and kind: stereo pair, surround)
+
+    @staticmethod
+    def group_kinds(member: GroupMember) -> set[str]:
+        """Return the kinds of group device this speaker leads."""
+        return set(member.entry.data.get(CONF_GROUP_DEVICES, []))
+
+    def group_device_name(self, member: GroupMember, kind: str) -> str:
+        """Return the group device's name: the setup's name."""
+        option = CONF_STEREO_NAME if kind == GROUP_KIND_STEREO else CONF_SURROUND_NAME
+        return self.setup_name(member, option)
+
+    def _wanted_group_kinds(self, member: GroupMember) -> set[str]:
+        """Return the group devices a speaker should have.
+
+        One exists once a partner / rear is chosen, or the speaker leads a
+        setup; it is kept afterwards, so its entities keep their ids.
+        """
+        kinds = self.group_kinds(member)
+        options = member.entry.options
+        role = self.role(member)
+        leads = self.owner(member) is member
+        if member.can_stereo and (
+            options.get(CONF_STEREO_PARTNER) or (role in STEREO_ROLES and leads)
+        ):
+            kinds.add(GROUP_KIND_STEREO)
+        if member.can_lead_surround and (
+            options.get(CONF_SURROUND_LEFT)
+            or options.get(CONF_SURROUND_RIGHT)
+            or role is SpeakerRole.SURROUND_LEADER
+        ):
+            kinds.add(GROUP_KIND_SURROUND)
+        return kinds
+
+    @callback
+    def _async_update_group_devices(self) -> None:
+        """Save new group devices; their entities are then added."""
+        for member in list(self._members.values()):
+            kinds = self._wanted_group_kinds(member)
+            if kinds == self.group_kinds(member):
+                continue
+            self.hass.config_entries.async_update_entry(
+                member.entry,
+                data={**member.entry.data, CONF_GROUP_DEVICES: sorted(kinds)},
+            )
+            async_dispatcher_send(
+                self.hass, SIGNAL_MULTICHANNEL_READY, member.entry.entry_id
+            )
+
     def setup_name(self, member: GroupMember, option: str) -> str:
         """Return the name of the active setup, else the one it would start with."""
         if (leader := self._active_leader(member, option)) is not None and (
@@ -817,44 +943,63 @@ class SongpalGroupManager:
                     "Unable to refresh group state of %s: %r", member.label, result
                 )
         self._async_infer_capabilities()
+        self._async_update_group_devices()
         self._async_link_devices()
         async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
 
     @callback
     def _async_link_devices(self) -> None:
-        """Show a stereo partner / surround rear as connected via its leader.
+        """Link speakers to the group device of the setup they are in.
 
-        Sets the device's "Connected via" while the setup is on, and clears
-        it when the setup ends.
+        While a setup is on, its speakers (leader and partner / rears) are
+        "Connected via" its group device; cleared when it ends. The group
+        device's name follows the setup's name.
         """
         registry = dr.async_get(self.hass)
         for member in self._members.values():
-            device = self._device(registry, member)
+            device = self._speaker_device(registry, member)
             if device is None:
                 continue
-            owner = self.owner(member)
-            via = (
-                self._device(registry, owner)
-                if owner is not None and owner is not member
-                else None
-            )
+            via = None
+            if (owner := self.owner(member)) is not None:
+                kind = (
+                    GROUP_KIND_STEREO
+                    if owner.mc_type == GROUP_TYPE_STEREO
+                    else GROUP_KIND_SURROUND
+                )
+                via = self._group_device(registry, owner, kind)
+                if via is None and owner is not member:
+                    # No group device (yet): link to the leader itself.
+                    via = self._speaker_device(registry, owner)
             via_id = via.id if via is not None else None
             if device.via_device_id != via_id:
                 registry.async_update_device(device.id, via_device_id=via_id)
+            for kind in self.group_kinds(member):
+                group = self._group_device(registry, member, kind)
+                name = self.group_device_name(member, kind)
+                if group is not None and group.name != name:
+                    registry.async_update_device(group.id, name=name)
 
-    @staticmethod
-    def _device(
-        registry: dr.DeviceRegistry, member: GroupMember
+    def _speaker_device(
+        self, registry: dr.DeviceRegistry, member: GroupMember
     ) -> dr.DeviceEntry | None:
-        return next(
-            (
-                device
-                for device in dr.async_entries_for_config_entry(
-                    registry, member.entry.entry_id
-                )
-                if any(domain == DOMAIN for domain, _ in device.identifiers)
-            ),
-            None,
+        if (
+            unique_id := media_player_unique_id(self.hass, member.entry.entry_id)
+        ) is None:
+            return None
+        return registry.async_get_device_by_identifier(
+            (DOMAIN, unique_id), member.entry.entry_id
+        )
+
+    def _group_device(
+        self, registry: dr.DeviceRegistry, member: GroupMember, kind: str
+    ) -> dr.DeviceEntry | None:
+        if (
+            unique_id := media_player_unique_id(self.hass, member.entry.entry_id)
+        ) is None:
+            return None
+        return registry.async_get_device_by_identifier(
+            group_device_identifier(unique_id, kind), member.entry.entry_id
         )
 
     @callback

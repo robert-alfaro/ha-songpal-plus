@@ -24,8 +24,11 @@
       "identify": {
         "name": "Identify"
       },
+      "separate_surround": {
+        "name": "Separate"
+      },
       "swap_stereo": {
-        "name": "Swap stereo left/right"
+        "name": "Swap left/right"
       },
       "swap_surround": {
         "name": "Swap rear left/right"
@@ -35,6 +38,9 @@
       },
       "test_rear_right": {
         "name": "Test rear right"
+      },
+      "unpair_stereo": {
+        "name": "Unpair"
       }
     },
     "number": {
@@ -88,10 +94,10 @@
     },
     "text": {
       "stereo_name": {
-        "name": "Stereo pair name"
+        "name": "Name"
       },
       "surround_name": {
-        "name": "Surround name"
+        "name": "Name"
       }
     }
   },

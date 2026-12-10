@@ -5,14 +5,20 @@ from typing import override
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN, SIGNAL_GROUP_UPDATED, SIGNAL_MULTICHANNEL_READY
-from .group import GroupMember, SongpalGroupManager, async_get_group_manager
+from .group import (
+    GROUP_KINDS,
+    GroupMember,
+    SongpalGroupManager,
+    async_get_group_manager,
+    group_device_identifier,
+    media_player_unique_id,
+)
 
 type EntityFactory = Callable[[SongpalGroupManager, GroupMember], list[Entity]]
 
@@ -53,23 +59,6 @@ def async_setup_multichannel_platform(
     _async_add(entry.entry_id)
 
 
-def media_player_unique_id(hass: HomeAssistant, entry_id: str) -> str | None:
-    """Return the unique id of an entry's media player (its MAC address).
-
-    The device's identifier is this id. Read from the entity registry, so it
-    is known while the speaker is offline.
-    """
-    registry = er.async_get(hass)
-    return next(
-        (
-            reg.unique_id
-            for reg in er.async_entries_for_config_entry(registry, entry_id)
-            if reg.domain == "media_player"
-        ),
-        None,
-    )
-
-
 class SongpalMultiChannelEntity(Entity):
     """An entity on a speaker's device, backed by the group manager."""
 
@@ -77,9 +66,17 @@ class SongpalMultiChannelEntity(Entity):
     _attr_should_poll = False
 
     def __init__(
-        self, manager: SongpalGroupManager, member: GroupMember, key: str
+        self,
+        manager: SongpalGroupManager,
+        member: GroupMember,
+        key: str,
+        group_kind: str | None = None,
     ) -> None:
-        """Initialize."""
+        """Initialize.
+
+        With group_kind (stereo or surround), the entity is on the group
+        device this speaker leads, not on the speaker's own device.
+        """
         self._manager = manager
         self._entry_id = member.entry.entry_id
         self._last_member = member
@@ -88,11 +85,20 @@ class SongpalMultiChannelEntity(Entity):
         # player's unique id (the MAC address). Found through the registry,
         # so it works while the speaker is offline.
         mp_unique_id = media_player_unique_id(manager.hass, self._entry_id)
-        if mp_unique_id:
-            self._attr_unique_id = f"{mp_unique_id}_{key}"
-            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mp_unique_id)})
-        else:
+        if not mp_unique_id:
             self._attr_unique_id = f"{member.key}_{key}"
+            return
+        # Unchanged when an entity moves to a group device: it keeps its id.
+        self._attr_unique_id = f"{mp_unique_id}_{key}"
+        if group_kind is None:
+            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mp_unique_id)})
+            return
+        self._attr_device_info = DeviceInfo(
+            identifiers={group_device_identifier(mp_unique_id, group_kind)},
+            name=manager.group_device_name(member, group_kind),
+            manufacturer="Sony Corporation",
+            model=GROUP_KINDS[group_kind],
+        )
 
     @property
     def member(self) -> GroupMember:

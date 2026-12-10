@@ -12,11 +12,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_ENDPOINT, DOMAIN
-from .entity import (
-    SongpalMultiChannelEntity,
-    async_setup_multichannel_platform,
-    media_player_unique_id,
-)
+from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
+from .group import media_player_unique_id
 from .multichannel import SpeakerRole
 
 

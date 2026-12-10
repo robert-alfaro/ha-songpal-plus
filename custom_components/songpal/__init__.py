@@ -13,7 +13,7 @@ from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_ENDPOINT, DOMAIN
-from .group import async_get_group_manager
+from .group import async_get_group_manager, async_remove_stale_group_entities
 from .services import async_setup_services
 from .settings import async_remove_settings
 
@@ -117,6 +117,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     # Tracked per entry, so a speaker's setup controls exist even while its
     # media player cannot connect (a stereo partner is offline while paired).
     async_get_group_manager(hass).async_register_entry(entry)
+    async_remove_stale_group_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
 

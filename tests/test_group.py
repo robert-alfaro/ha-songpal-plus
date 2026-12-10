@@ -389,23 +389,26 @@ ROLE_A = "sensor.speaker_a_speaker_role"
 
 
 async def test_multichannel_entities(hass: HomeAssistant, network: FakeNetwork) -> None:
-    """The soundbar gets surround controls, the speakers stereo controls."""
+    """The soundbar gets surround controls, the speakers stereo controls.
+
+    Group controls (swap, unpair, name, rear tests and offsets) live on a
+    group device, created once a partner / rear is chosen.
+    """
     for entity_id in (
         "select.speaker_a_surround_rear_left",
         "select.speaker_a_surround_rear_right",
         "switch.speaker_a_surround",
-        "button.speaker_a_test_rear_left",
-        "button.speaker_a_test_rear_right",
-        "button.speaker_a_swap_rear_left_right",
         "select.speaker_b_stereo_partner",
         "switch.speaker_b_stereo_pair",
         "button.speaker_b_identify",
-        "button.speaker_b_swap_stereo_left_right",
     ):
         assert hass.states.get(entity_id) is not None, entity_id
     assert hass.states.get("switch.speaker_b_surround") is None
     assert hass.states.get("button.speaker_a_identify") is None
     assert hass.states.get("switch.speaker_a_stereo_pair") is None
+    # No group devices yet.
+    assert hass.states.get("button.speaker_a_surround_swap_rear_left_right") is None
+    assert hass.states.get("button.speaker_c_stereo_unpair") is None
     for role in (ROLE_A, ROLE_B, ROLE_C):
         assert _state(hass, role) == "none"
     options = hass.states.get("select.speaker_a_surround_rear_left").attributes[
@@ -413,13 +416,34 @@ async def test_multichannel_entities(hass: HomeAssistant, network: FakeNetwork) 
     ]
     assert options == ["None", "Speaker B", "Speaker C"]
     # Device linking: the select sits on the media player's device.
-    from homeassistant.helpers import entity_registry as er
-
     reg = er.async_get(hass)
     assert (
         reg.async_get("select.speaker_a_surround_rear_left").device_id
         == reg.async_get(A).device_id
     )
+
+    # Choosing a rear creates the soundbar's surround group device.
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_a_surround_rear_left",
+        option="Speaker B",
+    )
+    group = _device(hass, "button.speaker_a_surround_separate")
+    assert group.name == "Speaker A Surround"
+    assert group.model == "Surround"
+    for entity_id in (
+        "button.speaker_a_surround_test_rear_left",
+        "button.speaker_a_surround_test_rear_right",
+        "button.speaker_a_surround_swap_rear_left_right",
+        "text.speaker_a_surround_name",
+        "number.speaker_a_surround_rear_left_distance",
+        "number.speaker_a_surround_rear_right_level",
+    ):
+        assert reg.async_get(entity_id).device_id == group.id, entity_id
+    # Not on the speakers.
+    assert hass.states.get("button.speaker_b_stereo_swap_left_right") is None
 
 
 async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
@@ -457,18 +481,20 @@ async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
     assert _state(hass, ROLE_B) == "surround_rear_left"
     assert _state(hass, ROLE_C) == "surround_rear_right"
 
-    await _svc(hass, "button", "press", "button.speaker_a_test_rear_left")
+    await _svc(hass, "button", "press", "button.speaker_a_surround_test_rear_left")
     assert network.calls[-1] == ("rear_sound", A, "LEFT")
 
     # Rears are driven by the soundbar (its test buttons), not themselves.
     assert _state(hass, "button.speaker_b_identify") == "unavailable"
 
-    await _svc(hass, "button", "press", "button.speaker_a_swap_rear_left_right")
+    await _svc(
+        hass, "button", "press", "button.speaker_a_surround_swap_rear_left_right"
+    )
     assert network.calls[-1] == ("mc_change_lr", A, UDN[C], UDN[B])
     assert _state(hass, ROLE_B) == "surround_rear_right"
     assert _state(hass, "select.speaker_a_surround_rear_left") == "Speaker C"
 
-    await _svc(hass, "button", "press", "button.speaker_a_test_rear_right")
+    await _svc(hass, "button", "press", "button.speaker_a_surround_test_rear_right")
     assert network.calls[-1] == ("rear_sound", A, "RIGHT")
 
     await _svc(hass, "switch", "turn_off", "switch.speaker_a_surround")
@@ -482,7 +508,7 @@ async def test_surround(hass: HomeAssistant, network: FakeNetwork) -> None:
 
     # Without surround, the test and swap buttons do not apply.
     for button in ("test_rear_left", "test_rear_right", "swap_rear_left_right"):
-        assert _state(hass, f"button.speaker_a_{button}") == "unavailable"
+        assert _state(hass, f"button.speaker_a_surround_{button}") == "unavailable"
 
 
 async def test_surround_reselect_while_active(
@@ -515,7 +541,7 @@ async def test_surround_reselect_while_active(
 
 
 async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
-    """Pair B (left) with C (right), identify, unpair from the other side."""
+    """Pair B (left) with C (right), identify, swap, unpair."""
     with pytest.raises(Exception, match="Choose the stereo partner"):
         await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
     await _svc(
@@ -526,7 +552,7 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
         option="Speaker B",
     )
     # Not paired: swap does not apply; B shows no partner (C chose B).
-    assert _state(hass, "button.speaker_c_swap_stereo_left_right") == "unavailable"
+    assert _state(hass, "button.speaker_c_stereo_swap_left_right") == "unavailable"
     assert _state(hass, "select.speaker_b_stereo_partner") == "None"
 
     # Before pairing, Identify announces the side each speaker will play.
@@ -556,23 +582,35 @@ async def test_stereo_pair(hass: HomeAssistant, network: FakeNetwork) -> None:
 
     assert _state(hass, "button.speaker_b_identify") == "unavailable"
 
-    await _svc(hass, "button", "press", "button.speaker_c_swap_stereo_left_right")
+    await _svc(hass, "button", "press", "button.speaker_c_stereo_swap_left_right")
     assert network.calls[-1] == ("mc_change_lr", C, UDN[C], UDN[B])
     assert _state(hass, ROLE_B) == "stereo_right"
     assert _state(hass, ROLE_C) == "stereo_left"
 
-    # Swapping back from the (offline) partner goes to the master, and names
-    # the master's empty side explicitly.
-    await _svc(hass, "button", "press", "button.speaker_b_swap_stereo_left_right")
+    # Swapping back names the master's empty side explicitly.
+    await _svc(hass, "button", "press", "button.speaker_c_stereo_swap_left_right")
     assert network.calls[-1] == ("mc_change_lr", C, UDN[B], UDN[C])
     assert _state(hass, ROLE_B) == "stereo_left"
     assert _state(hass, ROLE_C) == "stereo_right"
 
-    # Turning it off on the partner aborts it on the master.
-    await _svc(hass, "switch", "turn_off", "switch.speaker_b_stereo_pair")
+    # Both speakers are connected via the pair's group device.
+    group = _device(hass, "button.speaker_c_stereo_unpair")
+    assert group.name == "Speaker C Stereo"
+    assert _device(hass, B).via_device_id == group.id
+    assert _device(hass, C).via_device_id == group.id
+
+    # Unpair on the group device.
+    await _svc(hass, "button", "press", "button.speaker_c_stereo_unpair")
     assert network.calls[-1] == ("mc_abort", C)
     assert _state(hass, ROLE_B) == "none"
     assert _state(hass, "button.speaker_b_identify") != "unavailable"
+    assert _device(hass, B).via_device_id is None
+    assert _state(hass, "button.speaker_c_stereo_unpair") == "unavailable"
+
+    # Turning it off on the partner's switch aborts it on the master too.
+    await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
+    await _svc(hass, "switch", "turn_off", "switch.speaker_b_stereo_pair")
+    assert network.calls[-1] == ("mc_abort", C)
 
 
 async def test_stereo_empty_right_fallback(
@@ -647,16 +685,9 @@ async def test_inputs_unsupported_stays_available(
 
 async def test_setup_names(hass: HomeAssistant, network: FakeNetwork) -> None:
     """Name a pair before starting it, rename it while active, reset it."""
-    name_b, name_c = (
-        "text.speaker_b_stereo_pair_name",
-        "text.speaker_c_stereo_pair_name",
-    )
-    assert _state(hass, name_c) == "Speaker C Stereo"
-    assert _state(hass, "text.speaker_a_surround_name") == "Speaker A Surround"
-    assert hass.states.get("text.speaker_a_stereo_pair_name") is None
-
-    await _svc(hass, "text", "set_value", name_c, value="Living room")
-    assert _state(hass, name_c) == "Living room"
+    name = "text.speaker_c_stereo_name"
+    # The name lives on the group device, created with the partner choice.
+    assert hass.states.get(name) is None
     await _svc(
         hass,
         "select",
@@ -664,21 +695,26 @@ async def test_setup_names(hass: HomeAssistant, network: FakeNetwork) -> None:
         "select.speaker_c_stereo_partner",
         option="Speaker B",
     )
+    assert _state(hass, name) == "Speaker C Stereo"
+
+    await _svc(hass, "text", "set_value", name, value="Living room")
+    assert _state(hass, name) == "Living room"
     await _svc(hass, "switch", "turn_on", "switch.speaker_c_stereo_pair")
     assert network.calls[-1][:4] == ("mc_start", C, "STEREO", "Living room")
-    # The partner shows the pair's name too.
-    assert _state(hass, name_b) == "Living room"
+    # The group device is named after the pair.
+    assert _device(hass, name).name == "Living room"
 
-    # Renaming from the partner renames the active pair on the master.
-    await _svc(hass, "text", "set_value", name_b, value="Den")
+    # Renaming while active renames the pair on the master.
+    await _svc(hass, "text", "set_value", name, value="Den")
     assert network.calls[-1] == ("mc_set_name", C, 0, "Den")
-    assert _state(hass, name_c) == "Den"
+    assert _state(hass, name) == "Den"
+    assert _device(hass, name).name == "Den"
 
     # Re-pairing keeps the name; an empty name goes back to the default.
     await _svc(hass, "switch", "turn_off", "switch.speaker_c_stereo_pair")
-    assert _state(hass, name_c) == "Den"
-    await _svc(hass, "text", "set_value", name_c, value="")
-    assert _state(hass, name_c) == "Speaker C Stereo"
+    assert _state(hass, name) == "Den"
+    await _svc(hass, "text", "set_value", name, value="")
+    assert _state(hass, name) == "Speaker C Stereo"
 
 
 async def test_stereo_partner_select_on_partner(
@@ -778,15 +814,17 @@ async def test_offline_partner_uses_master(
     assert er.async_get(hass).async_get(B).config_entry_id == entry_b.entry_id
     assert entry_b.state is ConfigEntryState.LOADED
     assert _state(hass, ROLE_B) == "stereo_left"
-    # Its device shows as connected via the master's.
-    assert _device(hass, B).via_device_id == _device(hass, C).id
+    # Its device shows as connected via the pair's group device.
+    assert (
+        _device(hass, B).via_device_id
+        == _device(hass, "button.speaker_c_stereo_unpair").id
+    )
     assert _state(hass, "switch.speaker_b_stereo_pair") == "on"
     assert _state(hass, "select.speaker_b_stereo_partner") == "Speaker C"
-    assert _state(hass, "text.speaker_b_stereo_pair_name") == "Speaker C Stereo"
     assert hass.states.get("button.speaker_b_identify").state == "unavailable"
 
     # Its controls act through the master.
-    await _svc(hass, "button", "press", "button.speaker_b_swap_stereo_left_right")
+    await _svc(hass, "button", "press", "button.speaker_c_stereo_swap_left_right")
     assert network.calls[-1] == ("mc_change_lr", C, UDN[C], UDN[B])
     await _svc(hass, "switch", "turn_off", "switch.speaker_b_stereo_pair")
     assert network.calls[-1] == ("mc_abort", C)
@@ -814,12 +852,24 @@ async def _refresh(hass: HomeAssistant) -> None:
 
 async def test_surround_distances(hass: HomeAssistant, network: FakeNetwork) -> None:
     """The soundbar's rear distances (m) and levels (dB); others are kept."""
-    assert _state(hass, "number.speaker_a_rear_left_distance") == "3.0"
-    assert _state(hass, "number.speaker_a_rear_right_distance") == "3.0"
-    assert hass.states.get("number.speaker_b_rear_left_distance") is None
+    # On the surround group device, created with a rear choice.
+    await _svc(
+        hass,
+        "select",
+        "select_option",
+        "select.speaker_a_surround_rear_left",
+        option="Speaker B",
+    )
+    assert _state(hass, "number.speaker_a_surround_rear_left_distance") == "3.0"
+    assert _state(hass, "number.speaker_a_surround_rear_right_distance") == "3.0"
+    assert hass.states.get("number.speaker_b_surround_rear_left_distance") is None
 
     await _svc(
-        hass, "number", "set_value", "number.speaker_a_rear_left_distance", value=2.4
+        hass,
+        "number",
+        "set_value",
+        "number.speaker_a_surround_rear_left_distance",
+        value=2.4,
     )
     assert network.calls[-1] == (
         "mc_set_offset",
@@ -828,12 +878,16 @@ async def test_surround_distances(hass: HomeAssistant, network: FakeNetwork) -> 
         "CUSTOM",
         {"FL": 300, "C": 300, "FR": 300, "SL": 240, "SR": 300, "SW": 0},
     )
-    assert _state(hass, "number.speaker_a_rear_left_distance") == "2.4"
+    assert _state(hass, "number.speaker_a_surround_rear_left_distance") == "2.4"
 
     # Levels: dB, raw in 0.1 dB.
-    assert _state(hass, "number.speaker_a_rear_right_level") == "0.0"
+    assert _state(hass, "number.speaker_a_surround_rear_right_level") == "0.0"
     await _svc(
-        hass, "number", "set_value", "number.speaker_a_rear_right_level", value=-2.5
+        hass,
+        "number",
+        "set_value",
+        "number.speaker_a_surround_rear_right_level",
+        value=-2.5,
     )
     assert network.calls[-1] == (
         "mc_set_offset",
@@ -842,4 +896,23 @@ async def test_surround_distances(hass: HomeAssistant, network: FakeNetwork) -> 
         "CUSTOM",
         {"FL": 0, "C": 0, "FR": 0, "SL": 0, "SR": -25, "SW": 0},
     )
-    assert _state(hass, "number.speaker_a_rear_right_level") == "-2.5"
+    assert _state(hass, "number.speaker_a_surround_rear_right_level") == "-2.5"
+
+
+async def test_stale_group_entities_removed(
+    hass: HomeAssistant, network: FakeNetwork
+) -> None:
+    """A speaker leading no pair loses the swap/name entities it used to have."""
+    registry = er.async_get(hass)
+    entry_b = next(
+        e
+        for e in hass.config_entries.async_entries(DOMAIN)
+        if e.data[CONF_NAME] == "Speaker B"
+    )
+    mp_b = registry.async_get(B).unique_id
+    old = registry.async_get_or_create(
+        "button", DOMAIN, f"{mp_b}_swap_stereo", config_entry=entry_b
+    )
+    await hass.config_entries.async_reload(entry_b.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(old.entity_id) is None

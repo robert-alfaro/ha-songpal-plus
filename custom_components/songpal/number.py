@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import SongpalMultiChannelEntity, async_setup_multichannel_platform
-from .group import GroupMember, SongpalGroupManager
+from .group import GROUP_KIND_SURROUND, GroupMember, SongpalGroupManager
 from .multichannel import OFFSET_DISTANCE, OFFSET_LEVEL, OFFSETS
 from .setting_entity import (
     NUMBER_TYPES,
@@ -29,6 +29,9 @@ async def async_setup_entry(
 
     def _factory(manager: SongpalGroupManager, member: GroupMember):
         entities: list[NumberEntity] = []
+        # On the surround group device (the Sony app shows them there).
+        if GROUP_KIND_SURROUND not in manager.group_kinds(member):
+            return entities
         kinds = member.offset_kinds
         if OFFSET_DISTANCE in kinds:
             entities += [
@@ -66,7 +69,7 @@ class _OffsetNumber(SongpalMultiChannelEntity, NumberEntity):
         channel: str,
     ) -> None:
         """Initialize."""
-        super().__init__(manager, member, key)
+        super().__init__(manager, member, key, GROUP_KIND_SURROUND)
         self._channel = channel
         _, _, low, high = OFFSETS[self._kind]
         self._attr_native_min_value = low / self._scale
