@@ -1,6 +1,6 @@
 {
   "domain": "songpal",
-  "name": "Sony Songpal (grouping)",
+  "name": "Sony Songpal +",
   "after_dependencies": [
     "ssdp"
   ],
