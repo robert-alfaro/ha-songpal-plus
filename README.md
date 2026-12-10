@@ -72,7 +72,8 @@ The choices are saved in the config entry's options.
 
 While a pair or surround setup is on, the partner/rears leave the home network
 (the leader talks to them directly), so their media players are unavailable
-and their own Identify/Swap buttons are disabled; use the leader's. The
+but their Swap and Stereo pair controls still work (they are sent to the
+leader). The
 leader keeps its inputs, so HDMI on the leader plays on both speakers. When a
 setup ends, the speakers are looked for again after 15 seconds.
 

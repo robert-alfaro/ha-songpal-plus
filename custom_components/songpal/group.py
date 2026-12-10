@@ -372,15 +372,6 @@ class SongpalGroupManager:
             return SpeakerRole.STEREO_LEFT
         return SpeakerRole.STEREO_RIGHT
 
-    def follows_other(self, member: GroupMember) -> bool:
-        """Return whether another speaker controls this speaker's setup.
-
-        Such a speaker (stereo partner or surround rear) leaves the network
-        while the setup is on, so its own controls cannot be used.
-        """
-        owner = self.owner(member)
-        return owner is not None and owner is not member
-
     def owner(self, member: GroupMember) -> GroupMember | None:
         """Return the speaker that controls the setup this speaker is part of.
 

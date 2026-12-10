@@ -46,11 +46,7 @@ async def async_setup_entry(
         if member.can_stereo:
             entities.append(
                 SongpalButton(
-                    manager,
-                    member,
-                    "swap_stereo",
-                    lambda m, s: m.async_swap(s),
-                    master_only=True,
+                    manager, member, "swap_stereo", lambda m, s: m.async_swap(s)
                 )
             )
         if member.mc is not None and member.mc.has_action("X_PlayReactionSound"):
@@ -79,13 +75,11 @@ class SongpalButton(SongpalMultiChannelEntity, ButtonEntity):
         member: GroupMember,
         key: str,
         press: Press,
-        master_only: bool = False,
         unpaired_only: bool = False,
     ) -> None:
         """Initialize."""
         super().__init__(manager, member, key)
         self._press = press
-        self._master_only = master_only
         self._unpaired_only = unpaired_only
 
     @property
@@ -93,14 +87,14 @@ class SongpalButton(SongpalMultiChannelEntity, ButtonEntity):
     def available(self) -> bool:
         """Return False where the speaker would refuse the action.
 
-        A speaker another one controls is offline; and no speaker plays
-        identify sounds while in a setup.
+        No speaker plays identify sounds while in a setup. Swap needs no such
+        check: it is sent to the setup's leader, even from a partner.
         """
         if not super().available:
             return False
         if self._unpaired_only:
             return self._manager.role(self.member) is SpeakerRole.NONE
-        return not (self._master_only and self._manager.follows_other(self.member))
+        return True
 
     @override
     async def async_press(self) -> None:
