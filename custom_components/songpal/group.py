@@ -431,6 +431,35 @@ class SongpalGroupManager:
         else:
             async_dispatcher_send(self.hass, SIGNAL_GROUP_UPDATED)
 
+    async def _async_leave_multiroom(self, members: list[GroupMember]) -> None:
+        """End the multiroom groups these speakers are in.
+
+        A speaker in a multiroom group refuses MultiChannel X_Start.
+        """
+        masters: dict[str, GroupMember] = {}
+        for member in members:
+            if member.control is None:
+                continue
+            await self._async_refresh_group(member)
+            if not member.grouped:
+                continue
+            master = member if member.is_master else self._by_udn(member.master_udn)
+            if master is None or master.control is None:
+                raise HomeAssistantError(
+                    f"{member.name} is in a multiroom group led by a speaker Home "
+                    "Assistant does not manage; ungroup it first"
+                )
+            masters[master.entity_id] = master
+        for master in masters.values():
+            _LOGGER.info(
+                "Ending the multiroom group of %s to start surround/stereo",
+                master.entity_id,
+            )
+            async with master.lock:
+                await self._call(self._control(master).abort())
+        if masters:
+            await asyncio.sleep(SETTLE_DELAY)
+
     async def async_set_surround(self, leader: GroupMember, on: bool) -> None:
         """Turn surround on (with the chosen rears) or off on a soundbar."""
         mc = self._mc(leader)
@@ -451,6 +480,7 @@ class SongpalGroupManager:
         group_type = (
             GROUP_TYPE_SURROUND_DOUBLE if left and right else GROUP_TYPE_SURROUND_SINGLE
         )
+        await self._async_leave_multiroom([m for m in (leader, left, right) if m])
         async with leader.lock:
             await self._call(
                 mc.start(
@@ -477,6 +507,7 @@ class SongpalGroupManager:
                 f"Choose the stereo partner of {member.name} first"
             )
         name = f"{member.name} Stereo"
+        await self._async_leave_multiroom([member, partner])
         async with member.lock:
             try:
                 await self._call(

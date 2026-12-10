@@ -172,7 +172,7 @@ class SongpalEntity(MediaPlayerEntity):
 
         async def _source_changed(content: ContentChange):
             _LOGGER.debug("Source changed: %s", content)
-            if content.is_input:
+            if content.is_input and content.uri in self._sources:
                 self._active_source = self._sources[content.uri]
                 _LOGGER.debug("New active source: %s", self._active_source)
                 self.async_write_ha_state()
@@ -310,10 +310,18 @@ class SongpalEntity(MediaPlayerEntity):
             self._state = status.status
             _LOGGER.debug("Got state: %s", status)
 
-            inputs = await self._dev.get_inputs()
+            try:
+                inputs = await self._dev.get_inputs()
+            except SongpalException as ex:
+                # Speakers in a multiroom group (leader or member) refuse
+                # getCurrentExternalTerminalsStatus; stay available without
+                # a source list instead of going unavailable.
+                _LOGGER.debug("Unable to get inputs: %s", ex)
+                inputs = []
             _LOGGER.debug("Got ins: %s", inputs)
 
             self._sources = OrderedDict()
+            self._active_source = None
             for input_ in inputs:
                 self._sources[input_.uri] = input_
                 if input_.active:
